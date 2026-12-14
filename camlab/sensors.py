@@ -60,7 +60,7 @@ class SensorRegistry:
     @classmethod
     def load(cls, path: str | os.PathLike | None = None) -> SensorRegistry:
         path = Path(path) if path else DEFAULT_REGISTRY
-        with open(path, "r") as f:
+        with open(path) as f:
             data = yaml.safe_load(f) or {}
         sensors = [_coerce_sensor(s) for s in (data.get("sensors") or [])]
         if not sensors:
