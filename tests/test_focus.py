@@ -34,7 +34,7 @@ class TestFocusMetric:
         engine = FakeEngine()
         sampler = FocusSampler(engine)
         got: list = []
-        sampler.sample.connect(got.append, Qt.ConnectionType.DirectConnection)
+        sampler.sample.connect(got.append, Qt.ConnectionType.DirectConnection)  # type: ignore[call-arg]
         return sampler, engine, got
 
     def _feed(self, sampler, engine, value, grid=None) -> None:

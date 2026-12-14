@@ -259,12 +259,13 @@ def apply_output_layout(mode: DisplayMode) -> None:
         if not _satisfied(outputs.get(target.name), target):
             args += _target_args(target)
     home = layout.home
-    carry = home is not None and not _satisfied(outputs.get(home.name), home)
+    if home is not None and _satisfied(outputs.get(home.name), home):
+        home = None
     if args:
         log.info("applying display layout (%s): %s", mode, " ".join(args))
         if _wlr_randr(args) is None:
             return
-    if carry:
+    if home is not None:
         _carry_pointer(home)
 
     stale = [n for n in layout.off if n in outputs and outputs[n].enabled]
@@ -284,6 +285,8 @@ def _carry_pointer(home: Target) -> None:
 
     Overshoot clamps to monitor's bottom right corner, half its size back is center.
     """
+    if home.mode is None:
+        return
     w, h = home.mode.size
     for dx, dy in ((_POINTER_OVERSHOOT, _POINTER_OVERSHOOT), (-(w // 2), -(h // 2))):
         try:
@@ -471,7 +474,7 @@ class Backlight:
         )
 
     def get_percent(self) -> int | None:
-        if not self.available:
+        if self._dir is None or not self.available:
             return None
         try:
             raw = int((self._dir / "brightness").read_text())
@@ -481,7 +484,7 @@ class Backlight:
 
     def set_percent(self, pct: int) -> bool:
         """Set brightness floored so panel never blacks out. False when write fails."""
-        if not self.available:
+        if self._dir is None or not self.available:
             return False
         pct = min(max(int(pct), BACKLIGHT_FLOOR_PCT), 100)
         raw = max(1, round(pct * self._max / 100))

@@ -248,7 +248,7 @@ class IntegrityMonitor(QtCore.QObject):
 
     def feed(self, line: str) -> None:
         cat, sev = self._classifier.classify_with_severity(line)
-        if cat is None:
+        if sev is None:
             return
         self._tally[sev][cat] += 1
         self._dirty = True

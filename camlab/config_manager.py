@@ -33,6 +33,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from .drm import dsi_blocked_ports
 
@@ -98,7 +99,7 @@ class ConfigManager:
 
     def get_current(self) -> dict:
         """Parse camera block into dict(overlay, port, options, camera_auto_detect, present)."""
-        result = {
+        result: dict[str, Any] = {
             "overlay": None,
             "port": "cam1",
             "options": [],
@@ -127,7 +128,12 @@ class ConfigManager:
     def get_current_display(self) -> dict:
         """Parse display block into dict(overlay, dsi0, port_blocked, present).
         overlay is raw dtoverlay value, port_blocked is CSI port panel claims next boot."""
-        result = {"overlay": None, "dsi0": False, "port_blocked": None, "present": False}
+        result: dict[str, Any] = {
+            "overlay": None,
+            "dsi0": False,
+            "port_blocked": None,
+            "present": False,
+        }
         if not self.config_path.is_file():
             return result
         lines = self.config_path.read_text().splitlines()

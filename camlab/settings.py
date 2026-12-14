@@ -133,7 +133,7 @@ class SettingsStore:
 
     def get_controls(self, overlay: str) -> dict:
         """Per-sensor manual control overrides, None means auto. Always returns all keys."""
-        out = {"exposure_us": None, "gain": None, "colour_temp": None}
+        out: dict[str, float | None] = {"exposure_us": None, "gain": None, "colour_temp": None}
         if not overlay:
             return out
         entry = (self._load().get("controls") or {}).get(overlay)
@@ -196,7 +196,7 @@ class SettingsStore:
 
     def get_display(self) -> DisplayMode:
         try:
-            return DisplayMode((self._load().get("ui") or {}).get("display"))
+            return DisplayMode((self._load().get("ui") or {}).get("display", ""))
         except ValueError:
             return DisplayMode.EXTERNAL
 
@@ -213,7 +213,7 @@ class SettingsStore:
 
     def get_awb(self) -> AwbMode:
         try:
-            return AwbMode((self._load().get("ui") or {}).get("awb"))
+            return AwbMode((self._load().get("ui") or {}).get("awb", ""))
         except ValueError:
             return AwbMode.GREY
 

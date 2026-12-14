@@ -54,7 +54,7 @@ class ModeCard(QtWidgets.QFrame):
         self.fps_lock_sel = SegmentedSelector()
         self.mirror_sel = SegmentedSelector()
 
-        self._rebuild_res(tuple(current_mode.size) if current_mode else None)
+        self._rebuild_res(current_mode.size if current_mode else None)
         self._rebuild_depths(current_mode.bit_depth if current_mode else None)
         self._rebuild_fps(fps_current)
         self.fps_lock_sel.set_options(
