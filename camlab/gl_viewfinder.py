@@ -844,7 +844,7 @@ class GlFrameWidget(QOpenGLWidget):
             (max(1, width // 8), max(1, height // 8)),
             (max(1, width // 8), max(1, height // 8)),
         ]
-        for fbo, tex, (tw, th) in zip(self._fbos[:3], self._texs[:3], self._sizes):
+        for fbo, tex, (tw, th) in zip(self._fbos[:3], self._texs[:3], self._sizes, strict=True):
             glBindTexture(GL_TEXTURE_2D, tex)
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)

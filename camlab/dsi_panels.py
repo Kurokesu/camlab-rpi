@@ -27,7 +27,7 @@ class PanelRegistry:
     @classmethod
     def load(cls, path: str | os.PathLike | None = None) -> PanelRegistry:
         path = Path(path) if path else DEFAULT_REGISTRY
-        with open(path, "r") as f:
+        with open(path) as f:
             data = yaml.safe_load(f) or {}
         panels = [
             Panel(name=str(d["name"]), overlay=str(d["overlay"]))

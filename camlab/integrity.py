@@ -10,6 +10,7 @@ Splice before Picamera2()/libcamera init so the IPA child inherits the fd.
 from __future__ import annotations
 
 import collections
+import contextlib
 import os
 import re
 import threading
@@ -212,17 +213,13 @@ class StderrCapture(LineSource):
         """Copy to the real stderr, which is the journal stream under systemd."""
         if not data:
             return
-        try:
+        with contextlib.suppress(OSError):
             os.write(self._orig_fd, data)
-        except OSError:
-            pass
 
     def stop(self) -> None:
         self._running = False
-        try:
+        with contextlib.suppress(OSError):
             os.dup2(self._orig_fd, 2)  # restore real stderr
-        except OSError:
-            pass
 
 
 class IntegrityMonitor(QtCore.QObject):

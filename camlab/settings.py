@@ -74,7 +74,7 @@ class SettingsStore:
 
     def _load(self) -> dict:
         try:
-            with open(self._path, "r") as f:
+            with open(self._path) as f:
                 data = json.load(f)
         except FileNotFoundError:
             return {}

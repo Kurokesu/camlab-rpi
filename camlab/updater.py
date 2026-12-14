@@ -360,7 +360,7 @@ def plan_file() -> Path:
 def _read_versioned_json(path: Path) -> dict:
     """Recorded dict at path. Missing, corrupt or written by another version reads as empty."""
     try:
-        with open(path, "r") as f:
+        with open(path) as f:
             data = json.load(f)
     except (OSError, ValueError):
         return {}

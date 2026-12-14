@@ -8,8 +8,11 @@
 target-version = "py313"
 line-length = 100
 
+[tool.ruff.lint]
+extend-select = ["B", "BLE", "I", "PLC0415", "SIM", "UP"]
+
 [tool.mypy]
-files = ["camlab", "tests"]
+files = ["camlab", "deploy", "tests"]
 check_untyped_defs = true
 # tests is no package, this names its modules tests.*
 explicit_package_bases = true
