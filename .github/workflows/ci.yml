@@ -27,6 +27,22 @@ jobs:
       - name: REUSE lint
         uses: fsfe/reuse-action@v6
 
+  typecheck:
+    runs-on: ubuntu-latest
+    # PyQt6 stubs from pip disagree with ones units run
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Mypy
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3-venv \
+            python3-numpy python3-pyqt6 python3-pytest python3-typeshed python3-yaml
+          python3 -m venv --system-site-packages /tmp/venv
+          /tmp/venv/bin/pip install mypy==2.4.1
+          /tmp/venv/bin/mypy
+
   test:
     runs-on: ubuntu-latest
     steps:

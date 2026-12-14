@@ -147,9 +147,14 @@ class ModalOverlay(QtWidgets.QWidget):
 Button = tuple[str, str, Callable[[], None]]  # (label, role, callback) - role: "" | "danger"
 
 
-def message_card(title: str, message: str, buttons: list[Button]) -> QtWidgets.QFrame:
+class MessageCard(QtWidgets.QFrame):
     """Confirmation / info card for ModalOverlay."""
-    card = QtWidgets.QFrame()
+
+    primary_button: QtWidgets.QPushButton | None = None
+
+
+def message_card(title: str, message: str, buttons: list[Button]) -> MessageCard:
+    card = MessageCard()
     card.setObjectName("modalCard")
     card.setMinimumWidth(380)
 
@@ -184,6 +189,5 @@ def message_card(title: str, message: str, buttons: list[Button]) -> QtWidgets.Q
         if role != "danger" or primary is None:
             primary = btn
     lay.addLayout(row)
-    if primary is not None:
-        card.primary_button = primary
+    card.primary_button = primary
     return card

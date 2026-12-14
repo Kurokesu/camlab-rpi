@@ -132,7 +132,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._wire()
         self._populate_static()
         mon = settings.get_monitor()
-        self._sheets["monitor"].seed(mon)
+        self._monitor_sheet.seed(mon)
         if mon.histogram:
             self.engine.set_stats_output(True)
             self.viewfinder_area.set_histogram_enabled(True)
@@ -168,11 +168,15 @@ class MainWindow(QtWidgets.QMainWindow):
     # construction
     def _build_sheets(self) -> None:
         # Sheets dock over viewfinder bottom edge. Exposure and gain span decades, log sliders
-        self._sheets: dict[str, QtWidgets.QWidget] = {
+        self._control_sheets = {
             "exposure_us": ControlSheet("Exposure", fmt_exposure, log_scale=True, parent=self),
             "gain": ControlSheet("Gain", fmt_gain, log_scale=True, integer=False, parent=self),
             "colour_temp": ControlSheet("White balance", fmt_ct, parent=self),
-            "monitor": MonitorSheet(parent=self),
+        }
+        self._monitor_sheet = MonitorSheet(parent=self)
+        self._sheets: dict[str, ControlSheet | MonitorSheet] = {
+            **self._control_sheets,
+            "monitor": self._monitor_sheet,
         }
         self._open_sheet: str | None = None
         for sheet in self._sheets.values():
@@ -180,8 +184,10 @@ class MainWindow(QtWidgets.QMainWindow):
             sheet.apply_profile(self._profile)
         self._match_sheet_heights()
         for key in CTRL_SPEC:
-            self._sheets[key].changed.connect(lambda v, k=key: self._on_control_changed(k, v))
-        monitor = self._sheets["monitor"]
+            self._control_sheets[key].changed.connect(
+                lambda v, k=key: self._on_control_changed(k, v)
+            )
+        monitor = self._monitor_sheet
         monitor.changed.connect(self._on_monitor_changed)
         monitor.histogram_changed.connect(self._apply_histogram)
         monitor.focus_map_changed.connect(self._apply_focus_map)
@@ -332,7 +338,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _make_mirror_view(self, parent: QtWidgets.QWidget) -> MirrorView:
         """Called once both displays are lit, mirror needs chrome viewfinder first."""
-        sheet = self._sheets["monitor"]
+        sheet = self._monitor_sheet
         rect = mirror_screen(self._topology, self._root.chrome_on_dsi)
         return MirrorView(
             self.engine,
@@ -347,7 +353,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _live_mirror(self) -> MirrorView | None:
         """Mirror while both displays are lit."""
         mirror = self._root.mirror_view
-        return mirror if mirror is not None and not mirror.isHidden() else None
+        return mirror if isinstance(mirror, MirrorView) and not mirror.isHidden() else None
 
     # wiring
     def _wire(self) -> None:
@@ -497,7 +503,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._chip_values[key] = value
             self._render_chip(key, value)
             if key == self._open_sheet:
-                self._sheets[key].set_live(value)
+                self._control_sheets[key].set_live(value)
 
     def _render_chip(self, key: str, value: float | None) -> None:
         """Value text ("--" until metadata) and manual accent. Compact drops label."""
@@ -607,7 +613,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _seed_sheet(self, key: str) -> None:
         """Range, state and last live reading, silent (no changed emission)."""
-        sheet = self._sheets[key]
+        sheet = self._control_sheets[key]
         rng = self.engine.control_ranges().get(key)
         if rng:
             sheet.set_range(*rng)
@@ -620,7 +626,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _refresh_monitor_chip(self) -> None:
         """Amber chip while anything the sheet owns draws, same accent as manual control."""
-        s = self._sheets["monitor"].state
+        s = self._monitor_sheet.state
         drawing = s.peaking or s.zebra or s.histogram or s.focus_map
         self._set_chip_accent(self.monitor_btn, "stroke_partial", drawing)
 
@@ -629,7 +635,7 @@ class MainWindow(QtWidgets.QMainWindow):
         st = self.engine.set_control_state(**{key: value})
         actual = getattr(st, key)
         if value is not None and actual is not None and actual != value:
-            self._sheets[key].set_state(actual)
+            self._control_sheets[key].set_state(actual)
         self._persist_timer.start()
 
     def _persist_controls(self) -> None:
@@ -646,7 +652,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _persist_ui(self) -> None:
         """Monitor toggles write once at quit."""
-        state = self._sheets["monitor"].state
+        state = self._monitor_sheet.state
         if state != self.settings.get_monitor():
             self.settings.set_monitor(state)
 
@@ -726,7 +732,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self, size: tuple[int, int], bit_depth: int, fps: float, fps_fixed: bool, hflip: bool
     ) -> None:
         self._close_modal()
-        mode = mode_for(self.engine.modes, tuple(size), int(bit_depth))
+        mode = mode_for(self.engine.modes, size, int(bit_depth))
         if mode is None:
             self._show_message("Mode unavailable", "That mode is no longer available")
             return
@@ -738,7 +744,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         overlay = self.config.get_current().get("overlay") or ""
         self.settings.set_mode(
-            overlay, tuple(size), int(bit_depth), float(fps), fps_fixed, self.engine.hflip
+            overlay, size, int(bit_depth), float(fps), fps_fixed, self.engine.hflip
         )
         self.monitor.reset()
         self._refresh_mode_status()

@@ -37,12 +37,13 @@ def vline(parent=None) -> QtWidgets.QFrame:
     return line
 
 
-def kinetic_scroll(viewport: QtWidgets.QWidget) -> None:
-    """Drag-to-scroll on a scroll area viewport, no rubber band sideways.
+def kinetic_scroll(area: QtWidgets.QAbstractScrollArea) -> None:
+    """Drag-to-scroll on a scroll area, no rubber band sideways.
 
     grabGesture sets WA_AcceptTouchEvents on the viewport, so the widget below
     stops seeing the mouse events Qt synthesizes from a finger drag.
     """
+    viewport = area.viewport()
     QtWidgets.QScroller.grabGesture(viewport, QtWidgets.QScroller.ScrollerGestureType.TouchGesture)
     scroller = QtWidgets.QScroller.scroller(viewport)
     props = scroller.scrollerProperties()
@@ -126,7 +127,7 @@ class SegmentedSelector(QtWidgets.QWidget):
         if self._values:
             self._group.button(idx).setChecked(True)
 
-    def button(self, value: Any) -> QtWidgets.QPushButton | None:
+    def button(self, value: Any) -> QtWidgets.QAbstractButton | None:
         """Segment button for `value`, to restyle in place without rebuilding the row."""
         if value not in self._values:
             return None
@@ -167,7 +168,7 @@ class ScrollRow(QtWidgets.QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        kinetic_scroll(self.viewport())
+        kinetic_scroll(self)
         selector.changed.connect(self._reveal)
         # Layout places buttons as selector resizes, so reveal needs that event too
         selector.installEventFilter(self)

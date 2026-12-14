@@ -8,6 +8,27 @@
 target-version = "py313"
 line-length = 100
 
+[tool.mypy]
+files = ["camlab", "tests"]
+check_untyped_defs = true
+# tests is no package, this names its modules tests.*
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+# No type hints shipped. Pytest puts tests/ on sys.path for conftest
+module = ["libcamera", "libcamera.*", "picamera2", "picamera2.*", "OpenGL.*", "conftest"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# PyQt6 stubs type most getters as optional
+module = ["camlab.gui.*", "camlab.gl_viewfinder"]
+disable_error_code = ["union-attr"]
+
+[[tool.mypy.overrides]]
+# Fakes stand in for Qt and picamera2, a failed test already catches a None
+module = ["tests.*"]
+disable_error_code = ["union-attr", "index", "arg-type", "assignment"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Repo root on sys.path, tests import camlab without an install

@@ -515,7 +515,7 @@ class TestRun:
         monkeypatch.setattr(updater, "_refresh_with_retry", lambda progress=None: None)
         monkeypatch.setattr(updater, "converge", lambda progress=None: True)
         monkeypatch.setattr(updater, "survey", lambda reg=None: {"version": 1, "components": []})
-        self.installed = []
+        self.installed: list[list[str]] = []
         monkeypatch.setattr(
             updater, "_install", lambda packages, progress=None: self.installed.append(packages)
         )
@@ -926,7 +926,11 @@ class TestCli:
         monkeypatch.setattr(updater, "_require_root", lambda cmd: True)
         monkeypatch.setattr(updater, "resolve", fake_resolve)
         self.armed: list[list[str]] = []
-        monkeypatch.setattr(updater, "arm", lambda ids: self.armed.append(list(ids)) or [])
+        monkeypatch.setattr(updater, "arm", self.arm)
+
+    def arm(self, ids) -> list[str]:
+        self.armed.append(list(ids))
+        return []
 
     def test_apply_takes_several_ids(self):
         """Ids used to be joined with a colon, which made two ids one unknown component."""

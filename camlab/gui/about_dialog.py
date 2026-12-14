@@ -72,7 +72,7 @@ class AboutCard(QtWidgets.QFrame):
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         # Tab belongs to the buttons, the list scrolls by drag and wheel
         self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        kinetic_scroll(self._scroll.viewport())
+        kinetic_scroll(self._scroll)
 
         self.check_btn = QtWidgets.QPushButton("Check for updates")
         self.check_btn.clicked.connect(self._check)
@@ -113,8 +113,7 @@ class AboutCard(QtWidgets.QFrame):
 
     def _rebuild(self) -> None:
         while self._grid.count():
-            item = self._grid.takeAt(0)
-            widget = item.widget()
+            widget = self._grid.takeAt(0).widget()
             if widget is not None:
                 widget.deleteLater()
 
@@ -200,7 +199,7 @@ class AboutCard(QtWidgets.QFrame):
     def _on_finished(self, code: int, _status) -> None:
         output = ""
         if self._proc is not None:
-            output = bytes(self._proc.readAll()).decode(errors="replace").strip()
+            output = self._proc.readAll().data().decode(errors="replace").strip()
             self._proc.deleteLater()
         self._proc = None
         self._state = updater.read_state()

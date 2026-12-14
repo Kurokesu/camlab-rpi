@@ -91,9 +91,8 @@ class LogPanel(QtWidgets.QWidget):
         font.setStyleHint(QtGui.QFont.StyleHint.Monospace)
         font.setPointSize(9)
         self.view.setFont(font)
-        viewport = self.view.viewport()
-        kinetic_scroll(viewport)
-        viewport.installEventFilter(self)
+        kinetic_scroll(self.view)
+        self.view.viewport().installEventFilter(self)
         self.view.verticalScrollBar().valueChanged.connect(self._on_scrolled)
 
         lay.addLayout(header)

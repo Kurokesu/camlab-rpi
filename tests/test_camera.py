@@ -228,7 +228,7 @@ class TestConfigure:
 
     def test_lores_refit_keeps_hflip(self):
         engine, picam2 = _configured(flips=True, hflip=True)
-        picam2.requested = None
+        picam2.requested = Transform()
         assert engine.refit_lores((400, 240)) is True
         assert picam2.requested.hflip
 

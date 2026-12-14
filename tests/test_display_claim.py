@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 pytest.importorskip("PyQt6")
@@ -60,10 +62,11 @@ MOUSE = FakeDevice(QtGui.QInputDevice.DeviceType.Mouse)
 TOUCH = FakeDevice(QtGui.QInputDevice.DeviceType.TouchScreen)
 
 
-def filter_over(claims: Claims) -> DisplayClaim:
+def filter_over(claims: Callable[[bool], bool]) -> DisplayClaim:
     app = FakeApp()
     DisplayClaim(app, claims)
     (installed,) = app.filters
+    assert isinstance(installed, DisplayClaim)
     return installed
 
 

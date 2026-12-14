@@ -515,7 +515,7 @@ class GlFrameWidget(QOpenGLWidget):
         # 0..2 frost chain, 3 peaking guide, 4 luma when no plane to import
         self._fbos = [int(f) for f in glGenFramebuffers(5)]
         self._texs = [int(t) for t in glGenTextures(5)]
-        self._assist_sizes: dict[int, tuple[int, int]] = {}
+        self._assist_sizes: dict[int, tuple[int, int, int]] = {}
         self._target_size = None
 
     def _build_program(self, vsrc: str, fsrc: str, samplers: dict[str, int] | None = None):
@@ -705,8 +705,9 @@ class GlFrameWidget(QOpenGLWidget):
         if self._prog_fx is not None:
             return
         self._prog_guide = self._build_program(_VERT, _FRAG_GUIDE, {"tex": 2})
-        names = ("stepX", "stepY", "gain")
-        self._guide_locs = {n: glGetUniformLocation(self._prog_guide, n) for n in names}
+        self._guide_locs = {
+            n: glGetUniformLocation(self._prog_guide, n) for n in ("stepX", "stepY", "gain")
+        }
         self._prog_luma = self._build_program(_VERT_PLAIN, _FRAG_LUMA)
         self._prog_fx = self._build_program(
             _VERT_FX, _FRAG_EXT_FX, {"tex": 0, "guide": 1, "luma": 2}

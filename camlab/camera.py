@@ -129,8 +129,8 @@ class CameraEngine:
         self.control_state = ControlState()
         self.grey_world = False  # software AWB in place of libcamera's while auto
         self._grey_world_on = False  # grey_world in effect: auto WB on a color sensor
-        self._wb_gains: tuple[float, float] | None = None  # smoothed (red, blue)
-        self._wb_applied: tuple[float, float] | None = None
+        self._wb_gains: tuple[float, ...] | None = None  # smoothed (red, blue)
+        self._wb_applied: tuple[float, ...] | None = None
         self.stats_output = False  # ISP statistics in metadata
         self._stats_owners: set[str] = set()
         # Latch histogram because stats arrive below frame rate
@@ -200,7 +200,7 @@ class CameraEngine:
         if self.picam2 is None:
             raise RuntimeError("camera not opened")
         self.fps_fixed = bool(fps_fixed)
-        sensor_size = tuple(mode.size)
+        sensor_size = mode.size
         main_size = plan_main_size(sensor_size) if main_size is None else tuple(main_size)
         self._main_size = main_size
         self._raw = bool(raw)
@@ -270,7 +270,12 @@ class CameraEngine:
 
     def refit_lores(self, avail_size) -> bool:
         """Refit lores stream to new screen size. No-op if unchanged."""
-        if self.picam2 is None or self.current_mode is None:
+        if (
+            self.picam2 is None
+            or self.current_mode is None
+            or self._main_size is None
+            or self.fps_current is None
+        ):
             return False
         planned = plan_lores_size(self._main_size, tuple(avail_size))
         if planned == tuple(self.size):
@@ -539,13 +544,14 @@ class CameraEngine:
         """Ease gains toward the grey world target, push once they moved past epsilon."""
         zones = self.awb_zones(metadata)
         target = grey_world_gains(zones) if zones is not None else None
-        if target is None:
+        if target is None or self.picam2 is None:
             return
         cur = self._wb_gains
-        if cur is None:
-            gains = target
-        else:
-            gains = tuple(c + (t - c) * _WB_SPEED for c, t in zip(cur, target, strict=True))
+        gains = (
+            target
+            if cur is None
+            else tuple(c + (t - c) * _WB_SPEED for c, t in zip(cur, target, strict=True))
+        )
         self._wb_gains = gains
         applied = self._wb_applied
         if applied is not None and all(
@@ -576,6 +582,9 @@ class CameraEngine:
         return self.viewfinder
 
     def make_mirror(self, transform: int = 0, mirror: bool = False):
+        """Display-only twin of main viewfinder, None before one exists."""
+        if self.viewfinder is None:
+            return None
         return self.viewfinder.make_mirror(transform=transform, mirror=mirror)
 
     def on_first_frame(self, callback) -> None:
