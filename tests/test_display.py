@@ -233,6 +233,16 @@ def test_both_layout_is_no_taller_than_tallest_output():
     assert layout.touch == touch_matrix((0, 0, 1080, 1920), (1080 + GAP + 1920, 1920))
 
 
+def test_both_without_output_size_falls_back_to_monitor_only():
+    """Side by side placement needs both sizes, monitor alone needs neither."""
+    blank_monitor = Output("HDMI-A-1", True, ())
+    blank_dsi = Output("DSI-2", True, (Mode(800, 480, 60.0),))
+    for dsi, monitor in ((DSI, blank_monitor), (blank_dsi, MONITOR)):
+        layout = plan_layout(DisplayMode.BOTH, _outputs(dsi, monitor), dsi_display=True)
+        assert layout.off == ("DSI-2",)
+        assert layout.home is None
+
+
 def test_single_display_layout_has_no_pointer_home():
     """One output leaves no gap to strand pointer across."""
     for mode, outs in ((DisplayMode.EXTERNAL, (MONITOR,)), (DisplayMode.BUILTIN, (DSI,))):

@@ -173,7 +173,7 @@ def classify(names: Iterable[str]) -> tuple[str | None, str | None, tuple[str, .
 def plan_layout(mode: DisplayMode, outputs: Mapping[str, Output], dsi_display: bool) -> Layout:
     monitor, dsi, spare = classify(outputs)
     # Cage lights DSI connector even with no panel wired
-    phantom = ()
+    phantom: tuple[str, ...] = ()
     if dsi is not None and not dsi_display:
         phantom, dsi = (dsi,), None
 
@@ -196,8 +196,10 @@ def plan_layout(mode: DisplayMode, outputs: Mapping[str, Output], dsi_display: b
     if dsi is None:
         return Layout(on=(Target(monitor, mon_mode, (0, 0)),), off=spare + phantom)
 
-    if mode is DisplayMode.BOTH:
-        dw, dh = native_mode(outputs[dsi]).size
+    dsi_mode = native_mode(outputs[dsi])
+    # Side by side needs both sizes
+    if mode is DisplayMode.BOTH and mon_mode is not None and dsi_mode is not None:
+        dw, dh = dsi_mode.size
         mw, mh = mon_mode.size
         mx = dw + _LAYOUT_GAP
         home = Target(monitor, mon_mode, (mx, 0))
