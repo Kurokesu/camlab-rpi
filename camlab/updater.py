@@ -240,10 +240,10 @@ class Component:
 def components(registry: SensorRegistry | None = None) -> list[Component]:
     """Updatable components on this unit, app first."""
     reg = registry or SensorRegistry.load()
-    drivers = {s.overlay: s.driver_package for s in reg if s.driver_package}
+    drivers = {s.model: s.driver_package for s in reg if s.driver_package}
     out = [Component("app", APP_PACKAGE, (APP_PACKAGE,))]
-    for overlay, package in sorted(drivers.items()):
-        out.append(Component(f"driver:{overlay}", f"{overlay} driver", (package,)))
+    for model, package in sorted(drivers.items()):
+        out.append(Component(f"driver:{model}", f"{model} driver", (package,)))
     return out
 
 
@@ -724,14 +724,14 @@ def inventory(registry: SensorRegistry | None = None) -> list[dict]:
     the kernel that kernel.sh holds.
     """
     reg = registry or SensorRegistry.load()
-    drivers = {s.overlay: s.driver_package for s in reg if s.driver_package}
+    drivers = {s.model: s.driver_package for s in reg if s.driver_package}
     found = installed_versions([APP_PACKAGE, *drivers.values()])
 
     rows = [_row("app", APP_PACKAGE, found.get(APP_PACKAGE, ""))]
     # Every sensor, not only packaged ones, or the card leaves half of them unexplained
-    for sensor in sorted(reg, key=lambda s: s.overlay):
-        ident, label = f"driver:{sensor.overlay}", f"{sensor.overlay} driver"
-        package = drivers.get(sensor.overlay)
+    for sensor in sorted(reg, key=lambda s: s.model):
+        ident, label = f"driver:{sensor.model}", f"{sensor.model} driver"
+        package = drivers.get(sensor.model)
         if package is None:
             rows.append(_row(ident, label, MAINLINE, updatable=False))
         else:

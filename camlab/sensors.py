@@ -30,6 +30,11 @@ class Sensor:
     mono_option: str = ""
     notes: str = ""
     info_registers: tuple[InfoRegister, ...] = field(default_factory=tuple)
+    model: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.model:
+            object.__setattr__(self, "model", self.overlay)
 
     @property
     def mono_capable(self) -> bool:
@@ -50,6 +55,7 @@ def _coerce_sensor(raw: dict) -> Sensor:
         mono_option=str(raw.get("mono_option", "")),
         notes=str(raw.get("notes", "")),
         info_registers=regs,
+        model=str(raw.get("model", "")),
     )
 
 

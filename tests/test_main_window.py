@@ -294,8 +294,8 @@ def test_failed_reboot_from_sensor_card_is_reported(win, calls, monkeypatch):
 
 def test_neither_apply_is_live_until_selection_changes(win, cm):
     """Operator opening the card to look must not be one press from a power cycle."""
-    (cm.overlays_dir / "imx477.dtbo").touch()
-    cm._rewrite_in_place("imx477", "cam1", [])
+    (cm.overlays_dir / "ar0822.dtbo").touch()
+    cm._rewrite_in_place("ar0822", "cam1", [])
     card = sensor_card(win)
     assert not card.reboot_btn.isEnabled() and not card.apply_btn.isEnabled()
     card.port_sel.button("cam0").click()

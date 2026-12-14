@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 UAB Kurokesu
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Driver table registry prints for drivers.sh and deb Depends."""
+"""Registry fields and driver table it prints for drivers.sh and deb Depends."""
 
 from __future__ import annotations
 
@@ -9,9 +9,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from camlab.sensors import SensorRegistry
+from camlab.sensors import Sensor, SensorRegistry
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_model_defaults_to_overlay():
+    assert Sensor("AR0822", "ar0822").model == "ar0822"
 
 
 def test_cli_prints_overlay_and_package_for_every_driver_sensor():

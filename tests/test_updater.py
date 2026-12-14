@@ -204,6 +204,12 @@ class TestComponents:
         ids = [c.id for c in updater.components(registry)]
         assert ids == ["app", "driver:ar0234", "driver:imx585"]
 
+    def test_driver_component_names_model_rather_than_overlay(self, package_sets):
+        package_sets(set(), set())
+        sensor = Sensor("IMX477", "kurokesu-imx477", "imx477-rpi-dkms", model="imx477")
+        driver = updater.components(SensorRegistry([sensor]))[1]
+        assert (driver.id, driver.label) == ("driver:imx477", "imx477 driver")
+
     def test_sensor_without_package_gets_no_component(self, registry, package_sets):
         package_sets(set(), set())
         assert "driver:ov5647" not in [c.id for c in updater.components(registry)]
@@ -400,6 +406,10 @@ class TestInventory:
             False,
         )
         assert rows["stack:rpicam-apps"]["installed"] == "1.13.0+krks1"
+
+    def test_driver_row_names_model_rather_than_overlay(self):
+        sensor = Sensor("IMX477", "kurokesu-imx477", "imx477-rpi-dkms", model="imx477")
+        assert self.rows(SensorRegistry([sensor]))["driver:imx477"]["label"] == "imx477 driver"
 
     def test_fork_row_is_labeled_by_its_source_package(self, registry):
         assert self.rows(registry)["stack:libcamera"]["label"] == "libcamera"
