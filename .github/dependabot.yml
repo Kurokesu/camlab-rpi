@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 UAB Kurokesu
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Dependabot reads this file from default branch only, so debian/latest is listed here too
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    labels: [infra]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: debian/latest
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    labels: [infra]

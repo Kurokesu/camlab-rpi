@@ -8,11 +8,14 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Ruff
         run: |
@@ -25,7 +28,7 @@ jobs:
         run: git ls-files | xargs awk 'FNR == 1 && /^#!.*sh/ { print FILENAME }' | xargs shellcheck
 
       - name: REUSE lint
-        uses: fsfe/reuse-action@v6
+        uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
 
   typecheck:
     runs-on: ubuntu-latest
@@ -39,7 +42,7 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates git python3-venv \
             python3-numpy python3-pyqt6 python3-pytest python3-typeshed python3-yaml
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Mypy
         run: |
@@ -50,7 +53,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install test deps
         run: |
