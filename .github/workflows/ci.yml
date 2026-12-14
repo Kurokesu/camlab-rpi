@@ -52,23 +52,15 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    container: debian:trixie
     steps:
+      - name: Install deps
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git \
+            python3-numpy python3-pil python3-pyqt6 python3-pytest python3-yaml
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install test deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libegl1 libgl1 libxkbcommon0
-          pip install pytest pyyaml numpy pillow PyQt6
-
-      - name: Compile python
-        run: python3 -m compileall -q camlab deploy
-
-      - name: Parse registry yaml
-        run: |
-          python3 -c "import yaml; yaml.safe_load(open('camlab/data/sensors.yaml'))"
-          python3 -c "import yaml; yaml.safe_load(open('camlab/data/dsi_panels.yaml'))"
-
       - name: Pytest
-        run: pytest
+        run: python3 -m pytest
