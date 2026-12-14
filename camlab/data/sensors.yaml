@@ -11,6 +11,7 @@
 # Fields:
 #   name           display name in the GUI
 #   overlay        dtoverlay token, must exist in /boot/firmware/overlays/
+#   model          libcamera model and kernel module name, defaults to overlay
 #   driver_package Kurokesu APT DKMS source package.
 #   options        fixed overlay params appended after port (e.g. [4lane]). Do
 #                  NOT put mono param here. Color/mono is a per-rig runtime
@@ -56,8 +57,10 @@ sensors:
     notes: "2MP rolling shutter, 1920x1080"
 
   - name: IMX477
-    overlay: imx477
-    options: []
+    overlay: kurokesu-imx477
+    model: imx477
+    driver_package: imx477-rpi-dkms
+    options: [4lane, link-frequency=750000000]
     notes: "12.3MP rolling shutter, 4056x3040"
 
   - name: IMX585

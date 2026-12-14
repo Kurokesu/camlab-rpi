@@ -421,9 +421,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
         detected = self.engine.info.get("Model")
         overlay = cur["overlay"]
+        model = sensor.model if sensor else overlay
         if not detected:
             glyph, color = "error", "#e06c75"
-        elif overlay and detected.lower() == overlay.lower():
+        elif model and detected.lower() == model.lower():
             glyph, color = "check_circle", "#98c379"
         elif overlay:
             glyph, color = "warning", "#e5c07b"

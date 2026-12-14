@@ -65,7 +65,8 @@ def main(argv: list[str] | None = None) -> int:
         # Kernel probe failures behind a missing camera, libcamera reports none of them
         overlay = config.get_current()["overlay"]
         if overlay:
-            for line in dmesg.read(overlay):
+            sensor = registry.by_overlay(overlay)
+            for line in dmesg.read(sensor.model if sensor else overlay):
                 capture.deliver(line)
 
     # Force native Wayland under Wayland session. picamera2 import sets xcb, which breaks
