@@ -15,11 +15,13 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
-from libcamera import Transform
+from libcamera import Transform, controls
 from picamera2 import Picamera2
 
+from . import hdr as sensor_hdr
 from . import stack
 from .gl_viewfinder import GlViewfinder
 from .modes import (
@@ -118,6 +120,9 @@ class CameraEngine:
         self.viewfinder: GlViewfinder | None = None
         self.info: dict = {}  # global_camera_info entry: Model, Id, Location, Num
         self.modes: list[SensorMode] = []
+        self.hdr: bool | None = None  # sensor HDR switch, None when sensor has none
+        self._hdr_dev: Path | None = None
+        self._camera_num = 0
         self.main_config: dict = {}
         self.lores_config: dict = {}
         self.current_mode: SensorMode | None = None
@@ -150,8 +155,11 @@ class CameraEngine:
         # Drain timer, created on first use (needs QApplication)
         self._flush_timer: QtCore.QTimer | None = None
 
-    def open(self, camera_num: int = 0) -> None:
-        """Open camera and enumerate its modes. Does not configure a stream.
+    def open(self, camera_num: int = 0, hdr: bool = False) -> None:
+        """Open camera with sensor HDR as asked and enumerate its modes.
+
+        Does not configure a stream. HDR switch outlives the app and resets at
+        power-up, so open brings it to the asked state either way.
 
         Configuration is deferred to configure_mode() so boot mode resolves
         against the persisted selection and actual display size, both needing
@@ -166,9 +174,16 @@ class CameraEngine:
         if not 0 <= camera_num < len(infos):
             raise RuntimeError(f"no camera {camera_num}, libcamera enumerated {len(infos)}")
         self.info = dict(infos[camera_num])
-        self.picam2 = Picamera2(camera_num)
-        self.modes = enumerate_modes(self.picam2.sensor_modes)
-        for note in stack.mismatches(self.picam2.camera_manager.version):
+        self._camera_num = camera_num
+        self._hdr_dev = sensor_hdr.subdev(str(self.info.get("Id", "")))
+        self.hdr = sensor_hdr.read(self._hdr_dev) if self._hdr_dev else None
+        if self.hdr is not None and self.hdr != hdr:
+            try:
+                self._write_hdr(hdr)
+            except OSError as exc:
+                log.warning("sensor HDR stays %s: %s", "on" if self.hdr else "off", exc)
+        picam2 = self._open_camera()
+        for note in stack.mismatches(picam2.camera_manager.version):
             log.warning("%s", note)
         log.info(
             "camera opened: %s (%s) with %d modes",
@@ -176,6 +191,46 @@ class CameraEngine:
             self.info.get("Id", ""),
             len(self.modes),
         )
+
+    def set_hdr(self, on: bool) -> None:
+        """Switch sensor HDR and reopen on its mode list, unconfigured like open().
+
+        Failure switches back and reopens before raising.
+        """
+        if self.hdr is None:
+            raise RuntimeError("sensor has no HDR switch")
+        previous = self.hdr
+        self.stop()
+        if self.viewfinder is not None:
+            self.viewfinder.release_camera()
+        self.current_mode = None
+        try:
+            self._reopen(on)
+        except Exception:
+            self._reopen(previous)
+            raise
+        finally:
+            if self.viewfinder is not None and self.picam2 is not None:
+                self.viewfinder.bind_camera(self.picam2)
+        log.info("sensor HDR %s with %d modes", "on" if on else "off", len(self.modes))
+
+    def _reopen(self, hdr: bool) -> None:
+        self.close()
+        self._write_hdr(hdr)
+        self._open_camera()
+
+    def _write_hdr(self, on: bool) -> None:
+        if self._hdr_dev is None:
+            raise RuntimeError("sensor has no HDR switch")
+        sensor_hdr.write(self._hdr_dev, on)
+        self.hdr = on
+        # Camera manager caches sensor formats when it starts
+        Picamera2._cm.reset()
+
+    def _open_camera(self) -> Picamera2:
+        self.picam2 = Picamera2(self._camera_num)
+        self.modes = enumerate_modes(self.picam2.sensor_modes)
+        return self.picam2
 
     @staticmethod
     def _buffer_count(fps: float) -> int:
@@ -330,18 +385,20 @@ class CameraEngine:
         offer that control (no ColourTemperature on mono sensors), so GUI hides
         it. Ranges come from camera_controls, except exposure max, capped at one
         frame duration of the locked fps (1 s when FPS is exposure driven).
+        HDR drops exposure and gain, IPA applies manual values to the normal
+        AGC channel only and HDR runs on another.
         """
         if self.picam2 is None:
             return {}
         cc = self._camera_controls
         ranges: dict[str, tuple] = {}
-        if "ExposureTime" in cc:
+        if "ExposureTime" in cc and not self.hdr:
             lo, hi, _ = cc["ExposureTime"]
             if self.fps_current:
                 _, cap = self._frame_duration_limits(self.fps_current, self.fps_fixed)
                 hi = min(hi, cap)
             ranges["exposure_us"] = (int(lo), int(hi))
-        if "AnalogueGain" in cc:
+        if "AnalogueGain" in cc and not self.hdr:
             lo, hi, _ = cc["AnalogueGain"]
             ranges["gain"] = (float(lo), float(hi))
         if "ColourTemperature" in cc and "AwbEnable" in cc:
@@ -432,6 +489,10 @@ class CameraEngine:
                 ctrls["ColourTemperature"] = int(st.colour_temp)
         if "StatsOutputEnable" in self._camera_controls:
             ctrls["StatsOutputEnable"] = self.stats_output
+        # Sensor HDR output wants ISP tonemapping to hold highlights
+        if self.hdr is not None and "HdrMode" in self._camera_controls:
+            hdr_mode = controls.HdrModeEnum.SingleExposure if self.hdr else controls.HdrModeEnum.Off
+            ctrls["HdrMode"] = hdr_mode
         if ctrls:
             self.picam2.set_controls(ctrls)
 

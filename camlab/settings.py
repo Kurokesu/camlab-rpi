@@ -87,8 +87,8 @@ class SettingsStore:
         return data
 
     def get_mode(self, overlay: str) -> dict | None:
-        """{'size': [w, h], 'bit_depth': int, 'fps': float, 'fps_fixed': bool, 'hflip': bool}
-        or None. Missing fps_fixed reads as fixed, missing hflip as unmirrored."""
+        """{'size': [w, h], 'bit_depth': int, 'fps': float, 'fps_fixed': bool, 'hflip': bool,
+        'hdr': bool} or None. Missing fps_fixed reads as fixed, missing hflip and hdr as off."""
         if not overlay:
             return None
         entry = (self._load().get("modes") or {}).get(overlay)
@@ -102,6 +102,7 @@ class SettingsStore:
                 "fps": float(entry["fps"]),
                 "fps_fixed": bool(entry.get("fps_fixed", True)),
                 "hflip": bool(entry.get("hflip", False)),
+                "hdr": bool(entry.get("hdr", False)),
             }
         except (KeyError, TypeError, ValueError, IndexError):
             log.warning("settings entry for %s is malformed - ignoring", overlay)
@@ -115,6 +116,7 @@ class SettingsStore:
         fps: float,
         fps_fixed: bool = True,
         hflip: bool = False,
+        hdr: bool = False,
     ) -> bool:
         """Persist a selection for a sensor. True when written."""
         if not overlay:
@@ -128,6 +130,7 @@ class SettingsStore:
             "fps": float(fps),
             "fps_fixed": bool(fps_fixed),
             "hflip": bool(hflip),
+            "hdr": bool(hdr),
         }
         return self._atomic_write(data)
 

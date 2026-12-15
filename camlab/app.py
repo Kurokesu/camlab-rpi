@@ -56,14 +56,19 @@ def main(argv: list[str] | None = None) -> int:
     config = ConfigManager()
     settings = SettingsStore()
 
+    overlay = config.get_current().get("overlay") or ""
+    saved = settings.get_mode(overlay)
+
     # open() only enumerates modes. Stream is configured below, once display size is known
     engine = CameraEngine()
     try:
-        engine.open(camera_num=int(os.environ.get("CAMLAB_CAMERA_NUM", "0")))
+        engine.open(
+            camera_num=int(os.environ.get("CAMLAB_CAMERA_NUM", "0")),
+            hdr=bool(saved and saved["hdr"]),
+        )
     except Exception:
         log.exception("camera open failed")
         # Kernel probe failures behind a missing camera, libcamera reports none of them
-        overlay = config.get_current()["overlay"]
         if overlay:
             sensor = registry.by_overlay(overlay)
             for line in dmesg.read(sensor.model if sensor else overlay):
@@ -94,8 +99,6 @@ def main(argv: list[str] | None = None) -> int:
     fonts.apply(app)
 
     if engine.picam2 is not None and engine.modes:
-        overlay = config.get_current().get("overlay") or ""
-        saved = settings.get_mode(overlay)
         mode, fps = resolve_initial_mode(engine.modes, saved)
         try:
             fixed = saved["fps_fixed"] if saved else True

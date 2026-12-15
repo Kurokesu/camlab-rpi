@@ -133,6 +133,7 @@ class FakeEngine:
         )
         self.latest_histogram = None
         self.hflip = False
+        self.hdr: bool | None = None
         self.mirrors: list[FakeLive] = []
         self.modes: list = []
         self.info: dict = {}
@@ -145,7 +146,14 @@ class FakeEngine:
         return QtWidgets.QWidget()
 
     def control_ranges(self) -> dict[str, tuple]:
-        return {"exposure_us": (100, 100_000), "gain": (1.0, 16.0)}
+        # Camera drops exposure and gain under HDR
+        return {} if self.hdr else {"exposure_us": (100, 100_000), "gain": (1.0, 16.0)}
+
+    def set_hdr(self, on: bool) -> None:
+        self.hdr = on
+
+    def configure_mode(self, mode, fps, avail_size, fps_fixed=True, hflip=False) -> None:
+        self.current_mode = mode
 
     def refit_lores(self, avail_size) -> bool:
         return False

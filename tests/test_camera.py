@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,7 +13,7 @@ import pytest
 
 pytest.importorskip("picamera2")
 
-from libcamera import Transform
+from libcamera import Transform, controls
 
 from camlab import camera
 from camlab.camera import CameraEngine, grey_world_gains
@@ -104,6 +105,88 @@ def _cameras(monkeypatch, count: int) -> None:
             return [{"Num": n} for n in range(count)]
 
     monkeypatch.setattr(camera, "Picamera2", FakePicamera2)
+
+
+SDR_MODE = {"format": "SRGGB10_CSI2P", "size": (3840, 2160), "bit_depth": 10, "fps": 45.0}
+HDR_MODE = {"format": "SRGGB12_CSI2P", "size": (3840, 2160), "bit_depth": 12, "fps": 30.0}
+EXPOSURE_CONTROLS = {
+    "ExposureTime": (10, 1_000_000, 20000),
+    "AnalogueGain": (1.0, 16.0, 1.0),
+    "HdrMode": (0, 4, 0),
+}
+
+
+class FakeSensor:
+    """HDR switch on the subdev, and whether the camera opens while it is on.
+
+    listed is the switch as the camera manager saw it when it started.
+    """
+
+    def __init__(self, on: bool = False, has_switch: bool = True):
+        self.on = on
+        self.has_switch = has_switch
+        self.opens_with_hdr = True
+        self.listed: bool | None = None
+
+    def start_manager(self) -> None:
+        self.listed = self.on
+
+
+class FakeViewfinder:
+    def __init__(self):
+        self.bound = None
+
+    def release_camera(self) -> None:
+        self.bound = None
+
+    def bind_camera(self, picam2) -> None:
+        self.bound = picam2
+
+
+def _sensor(monkeypatch, sensor: FakeSensor) -> None:
+    """Camera whose mode list follows the sensor HDR switch."""
+
+    class HdrPicamera2(FakePicam2):
+        camera_manager = SimpleNamespace(version="")
+        _cm = SimpleNamespace(reset=sensor.start_manager)
+
+        def __init__(self, camera_num):
+            if sensor.on and not sensor.opens_with_hdr:
+                raise RuntimeError("camera failed to open")
+            super().__init__(EXPOSURE_CONTROLS)
+            if sensor.listed is None:
+                sensor.start_manager()
+            self.sensor_modes = [HDR_MODE if sensor.listed else SDR_MODE]
+
+        def stop(self) -> None:
+            pass
+
+        def close(self) -> None:
+            # Last camera closing stops the manager
+            sensor.listed = None
+
+        @staticmethod
+        def global_camera_info() -> list[dict]:
+            if sensor.listed is None:
+                sensor.start_manager()
+            return [{"Num": 0, "Id": "/base/sensor@10"}]
+
+    def write(dev: Path, on: bool) -> None:
+        sensor.on = on
+
+    monkeypatch.setattr(camera, "Picamera2", HdrPicamera2)
+    subdev = Path("/dev/v4l-subdev2") if sensor.has_switch else None
+    monkeypatch.setattr(camera.sensor_hdr, "subdev", lambda camera_id: subdev)
+    monkeypatch.setattr(camera.sensor_hdr, "read", lambda dev: sensor.on)
+    monkeypatch.setattr(camera.sensor_hdr, "write", write)
+
+
+def _opened(monkeypatch, sensor: FakeSensor, hdr: bool = False) -> CameraEngine:
+    _sensor(monkeypatch, sensor)
+    engine = CameraEngine()
+    engine.viewfinder = FakeViewfinder()  # type: ignore[assignment]
+    engine.open(hdr=hdr)
+    return engine
 
 
 class TestEstimator:
@@ -248,3 +331,54 @@ class TestOpen:
         _cameras(monkeypatch, 0)
         with pytest.raises(RuntimeError, match="no camera enumerated by libcamera"):
             CameraEngine().open()
+
+
+class TestHdr:
+    def test_open_writes_asked_state_and_lists_its_modes(self, monkeypatch):
+        sensor = FakeSensor(on=True)
+        engine = _opened(monkeypatch, sensor, hdr=False)
+        assert sensor.on is False
+        assert engine.hdr is False
+        assert [m.bit_depth for m in engine.modes] == [10]
+
+    def test_toggle_reopens_on_hdr_mode_list_and_rebinds_viewfinder(self, monkeypatch):
+        engine = _opened(monkeypatch, FakeSensor())
+        old = engine.picam2
+        engine.set_hdr(True)
+        assert engine.hdr is True
+        assert [(m.bit_depth, m.max_fps) for m in engine.modes] == [(12, 30.0)]
+        assert engine.picam2 is not old
+        assert engine.viewfinder.bound is engine.picam2
+
+    def test_hdr_hides_exposure_and_gain(self, monkeypatch):
+        engine = _opened(monkeypatch, FakeSensor())
+        assert {"exposure_us", "gain"} <= engine.control_ranges().keys()
+        engine.set_hdr(True)
+        assert not {"exposure_us", "gain"} & engine.control_ranges().keys()
+
+    def test_tonemapping_follows_switch(self, monkeypatch):
+        engine = _opened(monkeypatch, FakeSensor())
+        engine._apply_controls()
+        assert engine.picam2.pushed[-1]["HdrMode"] == controls.HdrModeEnum.Off
+        engine.set_hdr(True)
+        engine._apply_controls()
+        assert engine.picam2.pushed[-1]["HdrMode"] == controls.HdrModeEnum.SingleExposure
+
+    def test_sensor_without_switch_leaves_tonemapping_alone(self, monkeypatch):
+        engine = _opened(monkeypatch, FakeSensor(has_switch=False), hdr=True)
+        assert engine.hdr is None
+        engine._apply_controls()
+        assert "HdrMode" not in engine.picam2.pushed[-1]
+        with pytest.raises(RuntimeError, match="no HDR switch"):
+            engine.set_hdr(True)
+
+    def test_failed_toggle_restores_previous_state(self, monkeypatch):
+        sensor = FakeSensor()
+        engine = _opened(monkeypatch, sensor)
+        sensor.opens_with_hdr = False
+        with pytest.raises(RuntimeError, match="failed to open"):
+            engine.set_hdr(True)
+        assert sensor.on is False
+        assert engine.hdr is False
+        assert [m.bit_depth for m in engine.modes] == [10]
+        assert engine.viewfinder.bound is engine.picam2

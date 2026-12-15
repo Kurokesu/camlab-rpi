@@ -83,3 +83,18 @@ def test_mode_saved_before_hflip_reads_unmirrored(tmp_path: Path):
     del data["modes"]["imx477"]["hflip"]
     store.path.write_text(json.dumps(data))
     assert store.get_mode("imx477")["hflip"] is False
+
+
+def test_mode_keeps_hdr(tmp_path: Path):
+    store = _store(tmp_path)
+    store.set_mode("imx585", (3840, 2160), 12, 30.0, hdr=True)
+    assert store.get_mode("imx585")["hdr"] is True
+
+
+def test_mode_saved_before_hdr_reads_off(tmp_path: Path):
+    store = _store(tmp_path)
+    store.set_mode("imx585", (3840, 2160), 12, 30.0, hdr=True)
+    data = json.loads(store.path.read_text())
+    del data["modes"]["imx585"]["hdr"]
+    store.path.write_text(json.dumps(data))
+    assert store.get_mode("imx585")["hdr"] is False

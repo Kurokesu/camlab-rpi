@@ -419,6 +419,11 @@ class _DisplayStream:
         cfg = self.picam2.stream_map[self.picam2.camera_config["display"]].configuration
         return cfg.size.width, cfg.size.height
 
+    def rebind(self, picam2) -> None:
+        """Follow a reopened camera. Imports drop on its first frame, as on a reconfigure."""
+        self.picam2 = picam2
+        self._stop_count = -1
+
     def reset(self) -> None:
         """Drop every shared GL object, a new context inherits none of them."""
         self.buffers = {}
@@ -862,20 +867,34 @@ class GlFrameWidget(QOpenGLWidget):
 class GlViewfinder(GlFrameWidget):
     """In-scene zero-copy viewfinder widget driving the picamera2 event loop."""
 
-    frame = Signal(object)  # newest CompletedRequest, mirrors repaint from it
+    frame = Signal(object)  # newest CompletedRequest, None on release, mirrors repaint from it
 
     def __init__(self, picam2, parent=None, transform: int = 0, mirror: bool = False):
         super().__init__(_DisplayStream(picam2), parent, transform, mirror)
-        self.picamera2 = picam2
         self.own_current = False
+        self.running = False
+        self._notifier: QtCore.QSocketNotifier | None = None
+        self.bind_camera(picam2)
+        self.destroyed.connect(lambda: self._teardown())
 
+    def bind_camera(self, picam2) -> None:
+        """Drive picam2's event loop, a camera reopened after release_camera included."""
+        if self._notifier is not None:
+            self._notifier.deleteLater()
+        self.picamera2 = picam2
+        self._stream.rebind(picam2)
         picam2.attach_preview(None)
         self._notifier = QtCore.QSocketNotifier(
             picam2.notifyme_r, QtCore.QSocketNotifier.Type.Read, self
         )
         self._notifier.activated.connect(self._handle_requests)
         self.running = True
-        self.destroyed.connect(lambda: self._teardown())
+
+    def release_camera(self) -> None:
+        """Let go of the camera before it closes. Every head blanks until bind_camera."""
+        self._teardown()
+        self.show_request(None)
+        self.frame.emit(None)
 
     def make_mirror(self, transform: int = 0, mirror: bool = False) -> GlFrameWidget:
         """Display-only twin, same top-level window so contexts share textures."""
@@ -917,7 +936,8 @@ class GlViewfinder(GlFrameWidget):
         if not self.running:
             return
         self.running = False
-        self._notifier.setEnabled(False)
+        if self._notifier is not None:
+            self._notifier.setEnabled(False)
         if self.current_request is not None and self.own_current:
             self.current_request.release()
         self.current_request = None
