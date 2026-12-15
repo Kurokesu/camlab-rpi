@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,8 +52,8 @@ camlab-rpi:
 
 
 def fake_resolve(ident: str, registry: SensorRegistry | None = None) -> Component:
-    """Stand in for registry lookups, one package named after the component."""
-    return Component(ident, ident, (f"{ident}-pkg",))
+    """Stand in for registry lookups, one package named after each component but system."""
+    return Component(ident, ident, () if ident == updater.SYSTEM else (f"{ident}-pkg",))
 
 
 def raiser(message: str, kind: type[Exception] = UpdateError):
@@ -199,10 +200,15 @@ class TestComponents:
         package_sets({"camlab-rpi"}, {"camlab-rpi"})
         assert updater.components(registry)[0] == Component("app", "camlab-rpi", ("camlab-rpi",))
 
-    def test_driver_ids_follow_registry(self, registry, package_sets):
+    def test_driver_ids_follow_registry_and_system_comes_last(self, registry, package_sets):
         package_sets(set(), set())
         ids = [c.id for c in updater.components(registry)]
-        assert ids == ["app", "driver:ar0234", "driver:imx585"]
+        assert ids == ["app", "driver:ar0234", "driver:imx585", "system"]
+
+    def test_system_names_no_package(self, registry, package_sets):
+        """apt picks what moves, so the shim still never takes a package name."""
+        package_sets(set(), set())
+        assert updater.resolve("system", registry).packages == ()
 
     def test_driver_component_names_model_rather_than_overlay(self, package_sets):
         package_sets(set(), set())
@@ -299,6 +305,9 @@ class TestSurvey:
     def test_uninstalled_component_is_left_out(self, registry):
         assert "driver:imx585" not in [c["id"] for c in updater.survey(registry)["components"]]
 
+    def test_system_stays_out_so_update_all_never_takes_it(self, registry):
+        assert "system" not in [c["id"] for c in updater.survey(registry)["components"]]
+
 
 class TestInstalledVersions:
     def feed(self, monkeypatch, stdout: str) -> None:
@@ -379,7 +388,7 @@ class TestInventory:
             "driver:ov5647",
             "stack:libcamera",
             "stack:rpicam-apps",
-            "kernel",
+            "system",
         ]
 
     def test_mainline_sensor_names_itself(self, registry):
@@ -394,9 +403,9 @@ class TestInventory:
         row = self.rows(registry)["driver:ar0234"]
         assert (row["installed"], row["updatable"]) == ("0.1.0", True)
 
-    def test_kernel_carries_running_release_and_never_updatable(self, registry):
-        row = self.rows(registry)["kernel"]
-        assert (row["installed"], row["updatable"]) == ("6.18.34+rpt-rpi-2712", False)
+    def test_system_carries_running_kernel_and_is_updatable(self, registry):
+        row = self.rows(registry)["system"]
+        assert (row["installed"], row["updatable"]) == ("6.18.34+rpt-rpi-2712", True)
 
     def test_each_fork_carries_its_own_version_and_no_button(self, registry):
         """Forks version apart, so one row for both could only show a count."""
@@ -521,8 +530,11 @@ class TestRun:
         monkeypatch.setattr(updater, "MOUNTS", mounts)
         monkeypatch.setattr(updater, "configure_pending", lambda progress=None: None)
         monkeypatch.setattr(updater, "repair", lambda progress=None: [])
-        monkeypatch.setattr(updater, "_refresh_with_retry", lambda progress=None: None)
+        monkeypatch.setattr(updater, "_refresh_with_retry", self.refresh)
         monkeypatch.setattr(updater, "converge", lambda progress=None: True)
+        self.full_refresh: list[bool] = []
+        self.upgraded = 0
+        monkeypatch.setattr(updater, "upgrade_system", self.upgrade_system)
         monkeypatch.setattr(updater, "survey", lambda reg=None: {"version": 1, "components": []})
         self.installed: list[list[str]] = []
         monkeypatch.setattr(
@@ -538,6 +550,12 @@ class TestRun:
         self.marked.append(cmd)
         return ""
 
+    def refresh(self, progress=None, full=False) -> None:
+        self.full_refresh.append(full)
+
+    def upgrade_system(self, progress) -> None:
+        self.upgraded += 1
+
     def arm(self, attempts: int = 0, ids: tuple[str, ...] = ("app",)) -> None:
         plan = {"version": 1, "ids": list(ids), "attempts": attempts, "armed": "now"}
         updater.write_state(plan, updater.plan_file())
@@ -546,6 +564,16 @@ class TestRun:
         self.arm()
         assert updater.run() == ""
         assert self.installed == [["app-pkg"]]
+
+    def test_package_update_refreshes_archive_alone(self):
+        self.arm()
+        updater.run()
+        assert (self.full_refresh, self.upgraded) == ([False], 0)
+
+    def test_system_update_refreshes_every_source_and_upgrades(self):
+        self.arm(ids=("system",))
+        assert updater.run() == ""
+        assert (self.full_refresh, self.upgraded, self.installed) == ([True], 1, [])
 
     def test_update_keeps_auto_marks_it_found(self):
         """Depends holds the driver, so an update must not pin it manual."""
@@ -641,6 +669,123 @@ class TestRun:
         assert order == ["dpkg", "repair", "install"]
 
 
+class TestSystemUpgrade:
+    RUNNING = "6.18.39+rpt-rpi-2712"
+    NEW = "6.18.65+rpt-rpi-2712"
+    WITH_KERNEL = (
+        "Inst linux-image-6.18.65+rpt-rpi-2712 (1:6.18.65-1+rpt1 stable [arm64])\n"
+        "Inst network-manager [1.52.1-1+rpt4] (1.52.1-1+rpt5 stable [arm64]) []\n"
+        "Inst linux-headers-6.18.65+rpt-common-rpi (1:6.18.65-1+rpt1 stable [all])\n"
+        "Inst linux-headers-6.18.65+rpt-rpi-2712 (1:6.18.65-1+rpt1 stable [arm64])\n"
+        "Inst linux-headers-rpi-2712 [1:6.18.39-1+rpt1] (1:6.18.65-1+rpt1 stable [arm64]) []\n"
+        "Conf linux-image-6.18.65+rpt-rpi-2712 (1:6.18.65-1+rpt1 stable [arm64])\n"
+    )
+
+    @pytest.fixture(autouse=True)
+    def unit(self, monkeypatch):
+        """Running kernel with one DKMS driver, apt and kernel.sh recorded rather than run."""
+        monkeypatch.setattr(
+            updater.os, "uname", lambda: SimpleNamespace(release=self.RUNNING), raising=False
+        )
+        monkeypatch.setattr(updater.shutil, "which", lambda name: f"/usr/sbin/{name}")
+        monkeypatch.setattr(
+            updater,
+            "components",
+            lambda registry=None: [
+                Component("app", "camlab-rpi", ("camlab-rpi",)),
+                Component("driver:ar0822", "ar0822 driver", ("ar0822-rpi-dkms",)),
+                Component("system", "system", ()),
+            ],
+        )
+        self.simulated = self.WITH_KERNEL
+        self.built = {self.RUNNING: ["ar0822-rpi-dkms"], self.NEW: ["ar0822-rpi-dkms"]}
+        self.dpkg: list[tuple[str, str]] = []
+        self.apt: list[list[str]] = []
+        self.logged: list[list[str]] = []
+        monkeypatch.setattr(updater, "_run", self.run)
+        monkeypatch.setattr(updater, "_dpkg_states", lambda: self.dpkg)
+        monkeypatch.setattr(updater, "_apt", lambda args, progress: self.apt.append(list(args)))
+        monkeypatch.setattr(updater, "_run_logged", lambda cmd: self.logged.append(cmd))
+
+    def run(self, cmd: list[str], env=None) -> str:
+        if cmd[:2] == ["apt-get", "-s"]:
+            return self.simulated
+        if cmd[:3] == ["dkms", "status", "-k"]:
+            return "".join(f"{m}/1.0.0, {cmd[3]}, aarch64: installed\n" for m in self.built[cmd[3]])
+        pytest.fail(f"unexpected {cmd}")
+
+    def verbs(self) -> list[str]:
+        return [args[0] for args in self.apt]
+
+    def test_headers_go_in_alone_before_full_upgrade(self):
+        """apt sets up a kernel image ahead of its headers, so DKMS would build too late."""
+        updater.upgrade_system(updater._Progress())
+        assert self.apt[0] == [
+            "install",
+            "-y",
+            "--no-install-recommends",
+            f"linux-headers-{self.NEW}",
+        ]
+        assert self.verbs() == ["install", "full-upgrade"]
+
+    def test_full_upgrade_lifts_hold_and_keeps_config_files(self):
+        updater.upgrade_system(updater._Progress())
+        upgrade = self.apt[-1]
+        assert {"--ignore-hold", "Dpkg::Options::=--force-confold"} <= set(upgrade)
+
+    def test_kernel_sh_trims_before_and_holds_after(self):
+        updater.upgrade_system(updater._Progress())
+        assert [Path(cmd[0]).name for cmd in self.logged] == ["kernel.sh", "kernel.sh"]
+
+    def test_driver_that_does_not_build_keeps_running_kernel(self):
+        self.built[self.NEW] = []
+        self.dpkg = [
+            ("half-configured", f"linux-headers-{self.NEW}"),
+            ("installed", "linux-headers-6.18.65+rpt-common-rpi"),
+            ("installed", f"linux-headers-{self.RUNNING}"),
+            ("not-installed", "linux-kbuild-6.18.65+rpt"),
+        ]
+        with pytest.raises(UpdateError, match="ar0822-rpi-dkms did not build"):
+            updater.upgrade_system(updater._Progress())
+        assert "full-upgrade" not in self.verbs()
+        assert self.logged[-1] == [
+            "apt-get",
+            "purge",
+            "-y",
+            f"linux-headers-{self.NEW}",
+            "linux-headers-6.18.65+rpt-common-rpi",
+        ]
+
+    def test_failed_headers_install_names_apt_failure(self, monkeypatch):
+        monkeypatch.setattr(updater, "_apt", raiser("apt-get failed (exit 100), see the journal"))
+        with pytest.raises(UpdateError, match=re.escape(f"kernel {self.NEW} not installed: apt-")):
+            updater.upgrade_system(updater._Progress())
+
+    def test_removing_app_or_driver_refuses_before_apt(self):
+        self.simulated += "Remv ar0822-rpi-dkms [0.2.0-1]\n"
+        with pytest.raises(UpdateError, match="would remove ar0822-rpi-dkms"):
+            updater.upgrade_system(updater._Progress())
+        assert self.apt == []
+
+    def test_upgrade_without_new_kernel_builds_nothing_first(self):
+        self.simulated = "Inst network-manager [1.52.1-1+rpt4] (1.52.1-1+rpt5 stable [arm64])\n"
+        updater.upgrade_system(updater._Progress())
+        assert self.verbs() == ["full-upgrade"]
+
+    def test_nothing_to_upgrade_runs_no_apt(self):
+        self.simulated = "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n"
+        updater.upgrade_system(updater._Progress())
+        assert self.apt == []
+
+    def test_other_flavor_and_metapackage_are_no_new_kernel(self):
+        installs = ["linux-headers-6.18.65+rpt-rpi-v8", "linux-headers-rpi-2712"]
+        assert updater.new_kernel_headers(installs) == ""
+
+    def test_unit_without_dkms_misses_no_driver(self, monkeypatch):
+        monkeypatch.setattr(updater.shutil, "which", lambda name: None)
+        assert updater.dkms_missing(self.NEW) == []
+
+
 class TestRepair:
     """What a power cut during an install leaves behind."""
 
@@ -648,7 +793,7 @@ class TestRepair:
     def dpkg(self, monkeypatch):
         self.ran: list[list[str]] = []
         monkeypatch.setattr(updater.subprocess, "run", lambda cmd, check: self.ran.append(cmd))
-        monkeypatch.setattr(updater, "_run_logged", lambda cmd, env=None: self.ran.append(cmd[:4]))
+        monkeypatch.setattr(updater, "_run_logged", lambda cmd: self.ran.append(cmd[:4]))
 
     def feed(self, monkeypatch, text: str) -> None:
         monkeypatch.setattr(updater, "_run", lambda cmd, env=None: text)
@@ -737,6 +882,13 @@ class TestSplashProgress:
         updater._report_apt("pmstatus:ar0822-rpi-dkms:40:Setting up\n", progress)
         assert self.paints[-1] == (0.55, "Rebuilding camera drivers")
 
+    def test_kernel_headers_configure_names_rebuild(self):
+        """DKMS builds every driver while new kernel headers set up."""
+        progress = updater._Progress()
+        progress.phase(0.0, 1.0, "start")
+        updater._report_apt("pmstatus:linux-headers-6.18.65+rpt-rpi-2712:40:Setting up\n", progress)
+        assert self.paints[-1] == (0.55, "Rebuilding camera drivers")
+
     def test_line_without_percentage_is_ignored(self):
         updater._report_apt("nonsense\n", updater._Progress())
         assert self.paints == []
@@ -746,7 +898,7 @@ class TestRefreshRetry:
     def test_keeps_trying_while_network_settles(self, monkeypatch):
         calls = []
 
-        def flaky() -> None:
+        def flaky(full: bool = False) -> None:
             calls.append(1)
             if len(calls) < 3:
                 raise UpdateError("temporary failure resolving")
@@ -767,7 +919,7 @@ class TestRefreshRetry:
         monkeypatch.setattr(updater, "drop_lists", lambda: 1)
         monkeypatch.setattr(updater.time, "sleep", lambda seconds: slept.append(seconds))
 
-        def flaky() -> None:
+        def flaky(full: bool = False) -> None:
             calls.append(1)
             if len(calls) < 2:
                 raise UpdateError("E: The package lists could not be parsed or opened")
@@ -782,7 +934,7 @@ class TestRefreshRetry:
         calls = []
         monkeypatch.setattr(updater, "drop_lists", lambda: pytest.fail("dropped too early"))
 
-        def flaky() -> None:
+        def flaky(full: bool = False) -> None:
             calls.append(1)
             if len(calls) < 3:
                 raise UpdateError("Temporary failure resolving apt.kurokesu.com")
@@ -857,7 +1009,7 @@ class TestConverge:
         monkeypatch.setattr(updater, "SETUP_DIR", tmp_path / "setup")
         monkeypatch.setattr(updater, "installed_version", lambda package: "1.0.1")
         self.ran: list[str] = []
-        monkeypatch.setattr(updater, "_run_logged", lambda cmd, env=None: self.ran.append(cmd[0]))
+        monkeypatch.setattr(updater, "_run_logged", lambda cmd: self.ran.append(cmd[0]))
 
     def test_runs_wiring_scripts_when_version_moved(self, tmp_path: Path):
         (tmp_path / "converged").write_text("1.0.0\n")

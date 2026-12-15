@@ -139,7 +139,8 @@ class AboutCard(QtWidgets.QFrame):
             version.setMaximumWidth(_VERSION_W)
             self._grid.addWidget(QtWidgets.QLabel(item["label"]), row, 0)
             self._grid.addWidget(version, row, 1)
-            if waiting and offers:
+            # A check refreshes the archive alone, so it cannot tell whether system has anything
+            if offers and (waiting or item["id"] == updater.SYSTEM):
                 button = QtWidgets.QPushButton("Update")
                 button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
                 button.setEnabled(self._online)
@@ -167,7 +168,7 @@ class AboutCard(QtWidgets.QFrame):
             return "Updates need network"
         # Only a check can tell, so an unchecked unit does not claim to be current
         if self._state.get("checked") and not updater.pending_ids(self._state):
-            return "Up to date"
+            return "App and drivers up to date"
         if (self._state.get("last_run") or {}).get("error"):
             # Still pending next to its Update button. Update boot's journal carries apt's words
             return "Last update failed"
