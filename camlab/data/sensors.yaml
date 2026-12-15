@@ -73,6 +73,13 @@ sensors:
     tagline: 4K low light
     notes: "8.3MP rolling shutter, 3840x2160"
 
+  - name: IMX908
+    overlay: imx908
+    driver_package: imx908-rpi-dkms
+    lane_option: 4lane
+    tagline: STARVIS 3
+    notes: "8.4MP rolling shutter, 3856x2176"
+
   - name: OS08E10
     overlay: os08e10
     driver_package: os08e10-rpi-dkms

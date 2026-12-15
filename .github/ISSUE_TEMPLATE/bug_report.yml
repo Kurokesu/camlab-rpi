@@ -33,6 +33,8 @@ body:
         - IMX462
         - IMX477
         - IMX585
+        - IMX908
+        - OS08E10
         - Other
     validations:
       required: true
