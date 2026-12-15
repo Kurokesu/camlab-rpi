@@ -370,11 +370,6 @@ class MainWindow(QtWidgets.QMainWindow):
         # Camera open predates this window, so its lines are still in the backlog
         self.capture.replay()
 
-    @staticmethod
-    def _is_mono(sensor, options: list[str]) -> bool:
-        """True if sensor's mono overlay param is active in config.txt."""
-        return bool(sensor and sensor.mono_option and sensor.mono_option in options)
-
     def _populate_static(self) -> None:
         self._apply_chrome_texts()
         self._refresh_sensor_status()
@@ -412,7 +407,8 @@ class MainWindow(QtWidgets.QMainWindow):
         cur = self.config.get_current()
         sensor = self.registry.by_overlay(cur["overlay"]) if cur["overlay"] else None
         name = sensor.name if sensor else (cur["overlay"] or "unknown")
-        variant = ", mono" if self._is_mono(sensor, cur["options"]) else ""
+        mono = sensor is not None and sensor.picks(cur["options"])[0]
+        variant = ", mono" if mono else ""
         if self._profile.compact:
             # Compact keeps just name. Port and variant live in dialog
             self.sensor_btn.setText(f" {name}")
@@ -762,7 +758,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _choose_sensor(self) -> None:
         cur = self.config.get_current()
         sensor = self.registry.by_overlay(cur["overlay"]) if cur["overlay"] else None
-        mono = self._is_mono(sensor, cur["options"])
+        mono, four_lane = sensor.picks(cur["options"]) if sensor else (False, False)
         disp = self.config.get_current_display()
         blocked = self.config.blocked_ports_next_boot()
         card = SensorCard(
@@ -771,26 +767,30 @@ class MainWindow(QtWidgets.QMainWindow):
             sensor.name if sensor else None,
             cur["port"],
             mono,
+            four_lane,
             self._display_name_current(disp),
             # Blocked with no display block means firmware brought the panel up
             display_auto_detected=bool(blocked) and not disp["present"],
             blocked_ports=blocked,
             on_apply=self._apply_sensor,
             on_cancel=self._close_modal,
-            compact=self._profile.compact,
         )
         self._open_modal(card)
 
     def _apply_sensor(
-        self, sensor_name: str, port: str, mono: bool, display_name: str | None, then_reboot: bool
+        self,
+        sensor_name: str,
+        port: str,
+        mono: bool,
+        four_lane: bool,
+        display_name: str | None,
+        then_reboot: bool,
     ) -> None:
         self._close_modal()
         chosen = self.registry.by_name(sensor_name)
         if chosen is None:
             return
-        options = list(chosen.options)
-        if mono and chosen.mono_option and chosen.mono_option not in options:
-            options.append(chosen.mono_option)
+        options = chosen.overlay_options(mono, four_lane)
         # Flush before the rewrite: persisted controls key by overlay, about to change
         self.flush_settings()
         disp = self.config.get_current_display()

@@ -28,6 +28,8 @@ class Sensor:
     driver_package: str = ""
     options: tuple[str, ...] = ()
     mono_option: str = ""
+    lane_option: str = ""
+    tagline: str = ""
     notes: str = ""
     info_registers: tuple[InfoRegister, ...] = field(default_factory=tuple)
     model: str = ""
@@ -41,6 +43,19 @@ class Sensor:
         """True if the sensor has a selectable mono variant (overlay param)."""
         return bool(self.mono_option)
 
+    def overlay_options(self, mono: bool, four_lane: bool) -> list[str]:
+        """Overlay params for operator's picks."""
+        lane = [self.lane_option] if four_lane and self.lane_option else []
+        variant = [self.mono_option] if mono and self.mono_option else []
+        return [*lane, *self.options, *variant]
+
+    def picks(self, options: list[str]) -> tuple[bool, bool]:
+        """(mono, four_lane) an overlay line carries, inverse of overlay_options."""
+        return (
+            bool(self.mono_option) and self.mono_option in options,
+            bool(self.lane_option) and self.lane_option in options,
+        )
+
 
 def _coerce_sensor(raw: dict) -> Sensor:
     regs = tuple(
@@ -53,6 +68,8 @@ def _coerce_sensor(raw: dict) -> Sensor:
         driver_package=str(raw.get("driver_package", "")),
         options=tuple(str(o) for o in (raw.get("options") or [])),
         mono_option=str(raw.get("mono_option", "")),
+        lane_option=str(raw.get("lane_option", "")),
+        tagline=str(raw.get("tagline", "")),
         notes=str(raw.get("notes", "")),
         info_registers=regs,
         model=str(raw.get("model", "")),

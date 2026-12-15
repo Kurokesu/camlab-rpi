@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..qt import Qt, QtCore, QtWidgets, Signal
+from ..qt import Qt, QtWidgets, Signal
 
 
 def repolish(*widgets: QtWidgets.QWidget) -> None:
@@ -38,7 +38,7 @@ def vline(parent=None) -> QtWidgets.QFrame:
 
 
 def kinetic_scroll(area: QtWidgets.QAbstractScrollArea) -> None:
-    """Drag-to-scroll on a scroll area, no rubber band sideways.
+    """Drag-to-scroll on a scroll area.
 
     grabGesture sets WA_AcceptTouchEvents on the viewport, so the widget below
     stops seeing the mouse events Qt synthesizes from a finger drag.
@@ -47,10 +47,14 @@ def kinetic_scroll(area: QtWidgets.QAbstractScrollArea) -> None:
     QtWidgets.QScroller.grabGesture(viewport, QtWidgets.QScroller.ScrollerGestureType.TouchGesture)
     scroller = QtWidgets.QScroller.scroller(viewport)
     props = scroller.scrollerProperties()
-    props.setScrollMetric(
+    # Tap during bounce stops scroller where it is, stranding content past its edge
+    for policy in (
         QtWidgets.QScrollerProperties.ScrollMetric.HorizontalOvershootPolicy,
-        QtWidgets.QScrollerProperties.OvershootPolicy.OvershootAlwaysOff,
-    )
+        QtWidgets.QScrollerProperties.ScrollMetric.VerticalOvershootPolicy,
+    ):
+        props.setScrollMetric(
+            policy, QtWidgets.QScrollerProperties.OvershootPolicy.OvershootAlwaysOff
+        )
     scroller.setScrollerProperties(props)
 
 
@@ -62,16 +66,20 @@ class SegmentedSelector(QtWidgets.QWidget):
 
     changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, vertical: bool = False):
         super().__init__(parent)
-        # Fused segmented control: row reads as one pick-one widget. Arrow keys move within group
+        # Fused segmented control: row reads as one pick-one widget. Arrow keys move within group.
+        # Vertical stacks separate list items instead
+        self._vertical = vertical
         self._values: list[Any] = []
         self._group = QtWidgets.QButtonGroup(self)
         self._group.setExclusive(True)
         self._group.idClicked.connect(lambda _id: self.changed.emit())
-        self._row = QtWidgets.QHBoxLayout(self)
+        self._row: QtWidgets.QBoxLayout = (
+            QtWidgets.QVBoxLayout(self) if vertical else QtWidgets.QHBoxLayout(self)
+        )
         self._row.setContentsMargins(0, 0, 0, 0)
-        self._row.setSpacing(0)
+        self._row.setSpacing(4 if vertical else 0)
 
     def set_options(
         self,
@@ -100,7 +108,7 @@ class SegmentedSelector(QtWidgets.QWidget):
         last = len(options) - 1
         for i, (text, value) in enumerate(options):
             btn = QtWidgets.QPushButton(text)
-            btn.setObjectName("segment")
+            btn.setObjectName("listItem" if self._vertical else "segment")
             # pos drives outer corner rounding. Non-first buttons overlap previous border by 1px
             if last == 0:
                 pos = "only"
@@ -145,94 +153,3 @@ class SegmentedSelector(QtWidgets.QWidget):
     def checked_button(self) -> QtWidgets.QAbstractButton | None:
         """Selected segment, the selector's single Tab stop."""
         return self._group.checkedButton()
-
-
-class ScrollRow(QtWidgets.QScrollArea):
-    """SegmentedSelector that scrolls sideways once it outgrows its space.
-
-    `show_all` requests the whole row. Otherwise row shrinks to no width and the rest
-    of its form sets it. Selection stays in view. Row nudges each time it starts clipping.
-    """
-
-    NUDGE = 0.03
-    NUDGE_MS = 700
-    NUDGE_DELAY_MS = 200
-
-    def __init__(self, selector: SegmentedSelector, show_all: bool, parent=None):
-        super().__init__(parent)
-        self._selector = selector
-        self._show_all = show_all
-        self.setWidget(selector)
-        self.setWidgetResizable(True)
-        self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        kinetic_scroll(self)
-        selector.changed.connect(self._reveal)
-        # Layout places buttons as selector resizes, so reveal needs that event too
-        selector.installEventFilter(self)
-        self._hint = QtCore.QPropertyAnimation(self.horizontalScrollBar(), b"value", self)
-        self._hint.setDuration(self.NUDGE_MS)
-        self._hint.setEasingCurve(QtCore.QEasingCurve.Type.InOutSine)
-        QtWidgets.QScroller.scroller(self.viewport()).stateChanged.connect(
-            lambda _state: self._hint.stop()
-        )
-        # Owned timer, so a card closed before it fires takes the nudge with it
-        self._hint_delay = QtCore.QTimer(self)
-        self._hint_delay.setSingleShot(True)
-        self._hint_delay.setInterval(self.NUDGE_DELAY_MS)
-        self._hint_delay.timeout.connect(self.nudge)
-        self._clipped = False
-        self.horizontalScrollBar().rangeChanged.connect(self._on_range)
-
-    def set_show_all(self, show_all: bool) -> None:
-        self._show_all = show_all
-        self.updateGeometry()
-
-    def eventFilter(self, obj, event) -> bool:
-        if obj is self._selector and event.type() == QtCore.QEvent.Type.Resize:
-            self._reveal()
-        return False
-
-    def sizeHint(self) -> QtCore.QSize:
-        hint = self._selector.sizeHint()
-        return QtCore.QSize(hint.width() if self._show_all else 0, hint.height())
-
-    def minimumSizeHint(self) -> QtCore.QSize:
-        return QtCore.QSize(0, self._selector.sizeHint().height())
-
-    def wheelEvent(self, event) -> None:
-        self._hint.stop()
-        # Vertical bar never scrolls, so wheel drives horizontal one
-        QtWidgets.QApplication.sendEvent(self.horizontalScrollBar(), event)
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._reveal()
-
-    def nudge(self) -> None:
-        """Lean toward hidden options and fall back, so clipped row reads as scrollable."""
-        bar = self.horizontalScrollBar()
-        start = bar.value()
-        reach = round(self.viewport().width() * self.NUDGE)
-        ahead = bar.maximum() - start
-        lean = min(ahead, reach) if ahead else -min(start - bar.minimum(), reach)
-        if not lean:
-            return
-        self._hint.stop()
-        self._hint.setKeyValueAt(0.0, start)
-        self._hint.setKeyValueAt(0.45, start + lean)
-        self._hint.setKeyValueAt(1.0, start)
-        self._hint.start()
-
-    def _on_range(self, _lo: int, hi: int) -> None:
-        if hi and not self._clipped:
-            self._hint_delay.start()
-        self._clipped = bool(hi)
-
-    def _reveal(self) -> None:
-        self._hint.stop()
-        btn = self._selector.checked_button()
-        if btn is not None:
-            self.ensureWidgetVisible(btn, 0, 0)

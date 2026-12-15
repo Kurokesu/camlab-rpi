@@ -18,6 +18,25 @@ def test_model_defaults_to_overlay():
     assert Sensor("AR0822", "ar0822").model == "ar0822"
 
 
+def test_overlay_options_put_lane_first_and_variant_last():
+    sensor = Sensor(
+        "IMX585", "imx585", options=("always-on",), mono_option="mono", lane_option="4lane"
+    )
+    assert sensor.overlay_options(mono=True, four_lane=True) == ["4lane", "always-on", "mono"]
+    assert sensor.overlay_options(mono=False, four_lane=False) == ["always-on"]
+
+
+def test_picks_read_back_what_overlay_options_wrote():
+    sensor = Sensor("IMX585", "imx585", mono_option="mono", lane_option="4lane")
+    for mono in (False, True):
+        for four_lane in (False, True):
+            assert sensor.picks(sensor.overlay_options(mono, four_lane)) == (mono, four_lane)
+
+
+def test_sensor_without_picks_ignores_them():
+    assert Sensor("IMX283", "imx283").overlay_options(mono=True, four_lane=True) == []
+
+
 def test_cli_prints_overlay_and_package_for_every_driver_sensor():
     out = subprocess.run(
         [sys.executable, "-m", "camlab.sensors"],

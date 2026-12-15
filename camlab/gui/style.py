@@ -188,6 +188,10 @@ QFrame#modalCard QPushButton#segment:checked { background: #3d4858; }
 QFrame#modalCard QPushButton#segment:checked:disabled { background: #2f3540; }
 QFrame#modalCard QPushButton#segment:focus { background: #2f3949; }
 QFrame#modalCard QPushButton#segment:checked:focus { background: #45526a; }
+QLabel#listName { font-weight: 500; color: #e8eaed; }
+QPushButton#listItem[current="true"] { border-left: 4px solid #98c379; }
+QFrame#modalCard QPushButton#listItem:checked { background: #3d4858; }
+QFrame#modalCard QPushButton#listItem:checked:focus { background: #45526a; }
 QLabel#modalTitle { font-weight: 500; color: #e8eaed; }
 QLabel#modalText { color: #aeb4bf; }
 QLabel#modalHint { color: $warning; }
@@ -242,7 +246,8 @@ def _profile_rules(p: UiProfile) -> str:
     return f"""
 QWidget {{ font-size: {p.font_px}px; }}
 QPushButton {{ padding: {p.button_pad[0]}px {p.button_pad[1]}px; }}
-QPushButton#segment {{ padding: {p.segment_pad[0]}px {p.segment_pad[1]}px; }}
+QPushButton#segment, QPushButton#listItem {{
+    padding: {p.segment_pad[0]}px {p.segment_pad[1]}px; }}
 QCheckBox::indicator {{ width: {p.checkbox_px}px; height: {p.checkbox_px}px; }}
 QLabel#sheetValue {{ font-size: {p.sheet_value_font_px}px; }}
 QLabel#modalTitle {{ font-size: {p.modal_title_font_px}px; }}

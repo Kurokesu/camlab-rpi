@@ -11,9 +11,65 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ..dsi_panels import PanelRegistry
-from ..qt import Qt, QtWidgets
+from ..qt import Qt, QtCore, QtWidgets
 from ..sensors import SensorRegistry
-from .widgets import ScrollRow, SegmentedSelector, hline
+from .widgets import SegmentedSelector, hline, kinetic_scroll
+
+
+class SensorList(QtWidgets.QScrollArea):
+    """Sensor column, name and tagline per item."""
+
+    BAR_GAP = 8
+
+    def __init__(
+        self,
+        selector: SegmentedSelector,
+        sensors: SensorRegistry,
+        current: str | None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._selector = selector
+        self._captions: list[QtWidgets.QLayout] = []
+        for s in sensors:
+            if (btn := selector.button(s.name)) is not None:
+                self._captions.append(self._caption(btn, s.name, s.tagline, s.name == current))
+        self.setWidget(selector)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setViewportMargins(0, 0, self.BAR_GAP, 0)
+        kinetic_scroll(self)
+
+    @staticmethod
+    def _caption(
+        btn: QtWidgets.QAbstractButton, name: str, tagline: str, current: bool
+    ) -> QtWidgets.QLayout:
+        btn.setText("")
+        btn.setProperty("current", current)
+        row = QtWidgets.QHBoxLayout(btn)
+        row.setContentsMargins(14, 0, 14, 0)
+        row.setSpacing(16)
+        for text, role in ((name, "listName"), (tagline, "dialogNote")):
+            lbl = QtWidgets.QLabel(text)
+            lbl.setObjectName(role)
+            lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            row.addWidget(lbl)
+        row.insertStretch(1)
+        return row
+
+    def minimumSizeHint(self) -> QtCore.QSize:
+        # Button size hint ignores caption layout, so captions set column width
+        width = max((row.sizeHint().width() for row in self._captions), default=0)
+        bar = self.verticalScrollBar().sizeHint().width()
+        return QtCore.QSize(width + self.BAR_GAP + bar, 0)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        btn = self._selector.checked_button()
+        if btn is not None:
+            self.ensureWidgetVisible(btn, 0, 0)
 
 
 class SensorCard(QtWidgets.QFrame):
@@ -24,12 +80,12 @@ class SensorCard(QtWidgets.QFrame):
         current_name: str | None,
         current_port: str,
         current_mono: bool,
+        current_four_lane: bool,
         current_display: str | None,
         display_auto_detected: bool,
         blocked_ports: set[str],
-        on_apply: Callable[[str, str, bool, str | None, bool], None],
+        on_apply: Callable[[str, str, bool, bool, str | None, bool], None],
         on_cancel: Callable[[], None],
-        compact: bool = False,
     ):
         super().__init__()
         self.setObjectName("modalCard")
@@ -44,27 +100,22 @@ class SensorCard(QtWidgets.QFrame):
             if current_display is not None and panels.by_name(current_display) is None
             else None
         )
-        # Remember the initially-selected sensor + its variant so re-selecting it
-        # restores the choice (other sensors default to color)
+        # Remember the initially-selected sensor + its picks so re-selecting it
+        # restores them (other sensors default to color on 4 lanes)
         self._init_name = current_name
         self._init_mono = bool(current_mono)
+        self._init_four_lane = bool(current_four_lane)
 
         title = QtWidgets.QLabel("Select sensor")
         title.setObjectName("modalTitle")
-
-        # Selected sensor note (Sensor.notes), right of title
+        self.name_lbl = QtWidgets.QLabel()
+        self.name_lbl.setObjectName("modalTitle")
         self.notes_lbl = QtWidgets.QLabel()
         self.notes_lbl.setObjectName("modalText")
-        self.notes_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-
-        header = QtWidgets.QHBoxLayout()
-        header.addWidget(title)
-        header.addStretch(1)
-        header.addWidget(self.notes_lbl)
 
         form = QtWidgets.QFormLayout()
-        self.sensor_sel = SegmentedSelector()
-        self.sensor_sel.set_options([(name, name) for name in registry.names], current=current_name)
+        self.sensor_sel = SegmentedSelector(vertical=True)
+        self.sensor_sel.set_options([(s.name, s.name) for s in registry], current=current_name)
         self.sensor_sel.changed.connect(self._on_sensor_changed)
 
         self.display_sel = SegmentedSelector()
@@ -100,15 +151,29 @@ class SensorCard(QtWidgets.QFrame):
         self.variant_lbl = QtWidgets.QLabel("Variant:")
         self.variant_sel = SegmentedSelector()
         self.variant_sel.changed.connect(self._refresh_apply)
+        self.lanes_lbl = QtWidgets.QLabel("Lanes:")
+        self.lanes_sel = SegmentedSelector()
+        self.lanes_sel.changed.connect(self._refresh_apply)
 
-        self._sensor_row = ScrollRow(self.sensor_sel, show_all=not compact)
-        form.addRow("Sensor:", self._sensor_row)
         form.addRow(self.variant_lbl, self.variant_sel)
+        form.addRow(self.lanes_lbl, self.lanes_sel)
         form.addRow("CSI port:", self.port_sel)
         form.addRow("Touch display:", self.display_sel)
         form.addRow(self.wiring_note)
+        heading = QtWidgets.QHBoxLayout()
+        heading.setSpacing(12)
+        heading.addWidget(self.name_lbl)
+        heading.addWidget(self.notes_lbl, 1)
+        details = QtWidgets.QVBoxLayout()
+        details.addLayout(heading)
+        details.addLayout(form)
+        details.addStretch(1)
+        body = QtWidgets.QHBoxLayout()
+        body.setSpacing(16)
+        body.addWidget(SensorList(self.sensor_sel, registry, current_name))
+        body.addLayout(details, 1)
 
-        self._rebuild_variant(current_name, self._init_mono)
+        self._rebuild_picks(current_name, self._init_mono, self._init_four_lane)
         self._update_notes(current_name)
         self._sync_wiring_note()
 
@@ -137,21 +202,20 @@ class SensorCard(QtWidgets.QFrame):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(22, 20, 22, 18)
         lay.setSpacing(14)
-        lay.addLayout(header)
-        lay.addLayout(form)
+        lay.addWidget(title)
+        lay.addLayout(body, 1)
         lay.addWidget(hline())
         lay.addLayout(buttons)
 
         self._refresh_apply()
 
-    def set_compact(self, compact: bool) -> None:
-        self._sensor_row.set_show_all(not compact)
-
     def _on_sensor_changed(self) -> None:
         name = self.sensor_sel.current_value()
-        # Restore the variant only for the sensor we opened on. Others start color
-        mono = self._init_mono if name == self._init_name else False
-        self._rebuild_variant(name, mono)
+        # Restore picks only for the sensor we opened on. Others start color on 4 lanes
+        reopened = name == self._init_name
+        mono = self._init_mono if reopened else False
+        four_lane = self._init_four_lane if reopened else True
+        self._rebuild_picks(name, mono, four_lane)
         self._update_notes(name)
         self._refresh_apply()
 
@@ -195,35 +259,48 @@ class SensorCard(QtWidgets.QFrame):
             self.sensor_sel.current_value(),
             self.port_sel.current_value(),
             bool(self.variant_sel.current_value()),
+            bool(self.lanes_sel.current_value()),
             self.display_sel.current_value(),
         )
-        initial = (self._init_name, self._init_port, self._init_mono, self._init_display)
+        initial = (
+            self._init_name,
+            self._init_port,
+            self._init_mono,
+            self._init_four_lane,
+            self._init_display,
+        )
         changed = selected != initial
         self.reboot_btn.setEnabled(changed)
         self.apply_btn.setEnabled(changed)
 
     def _update_notes(self, sensor_name: str | None) -> None:
         sensor = self._registry.by_name(sensor_name) if sensor_name else None
-        self.notes_lbl.setText(sensor.notes if sensor and sensor.notes else "")
+        self.name_lbl.setText(sensor_name or "")
+        self.notes_lbl.setText(sensor.notes if sensor else "")
         self.notes_lbl.setVisible(bool(self.notes_lbl.text()))
 
-    def _rebuild_variant(self, sensor_name: str | None, mono: bool) -> None:
+    def _rebuild_picks(self, sensor_name: str | None, mono: bool, four_lane: bool) -> None:
         sensor = self._registry.by_name(sensor_name) if sensor_name else None
-        capable = bool(sensor and sensor.mono_capable)
-        if capable:
-            self.variant_sel.set_options(
-                [("Color", False), ("Mono", True)], current=bool(mono), enabled=True
-            )
-        else:  # color-only or auto-detecting: nothing to choose
-            self.variant_sel.set_options([("Color", False)], current=False, enabled=False)
-        self.variant_lbl.setVisible(capable)
-        self.variant_sel.setVisible(capable)
+        # Hidden row holds False, so Apply writes no param the overlay lacks
+        mono_capable = bool(sensor and sensor.mono_capable)
+        self.variant_sel.set_options(
+            [("Color", False), ("Mono", True)], current=mono_capable and mono
+        )
+        self.variant_lbl.setVisible(mono_capable)
+        self.variant_sel.setVisible(mono_capable)
+        lanes_selectable = bool(sensor and sensor.lane_option)
+        self.lanes_sel.set_options(
+            [("2", False), ("4", True)], current=lanes_selectable and four_lane
+        )
+        self.lanes_lbl.setVisible(lanes_selectable)
+        self.lanes_sel.setVisible(lanes_selectable)
 
     def _apply(self, then_reboot: bool) -> None:
         self._on_apply(
             self.sensor_sel.current_value(),
             self.port_sel.current_value(),
             bool(self.variant_sel.current_value()),
+            bool(self.lanes_sel.current_value()),
             self.display_sel.current_value(),
             then_reboot,
         )

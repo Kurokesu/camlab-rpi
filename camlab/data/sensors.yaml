@@ -13,21 +13,18 @@
 #   overlay        dtoverlay token, must exist in /boot/firmware/overlays/
 #   model          libcamera model and kernel module name, defaults to overlay
 #   driver_package Kurokesu APT DKMS source package.
-#   options        fixed overlay params appended after port (e.g. [4lane]). Do
-#                  NOT put mono param here. Color/mono is a per-rig runtime
-#                  choice (see mono_option) made in the Select sensor modal.
+#   options        fixed overlay params appended after port
+#   lane_option    overlay param selecting 4 lanes, adds Lanes selector
 #   mono_option    overlay param that selects the monochrome variant (e.g. "mono").
 #                  Sensors default to color. Set this only for sensors that ship in
 #                  both color and mono and do NOT auto-detect (imx585, imx462). Its
 #                  presence adds a Color/Mono selector to the modal and the choice is
 #                  persisted in config.txt. Omit for color-only sensors and for
 #                  ar0234 (driver auto-detects).
+#   tagline        short standout feature
 #   notes          free-form operator note
 #   info_registers (optional) curated smbus2 identity probes:
 #     - { name: "...", addr: 0xNNNN, len: N }
-#
-# [VERIFY] overlay tokens / options / info_registers per sensor against each
-# driver repo before trusting an entry
 
 sensors:
   # driver_package set => Kurokesu out-of-tree sensor, DKMS package installed
@@ -36,42 +33,49 @@ sensors:
   - name: AR0234
     overlay: ar0234
     driver_package: ar0234-rpi-dkms
-    options: [4lane]          # 4-lane MIPI, driver auto-detects color vs mono
+    lane_option: 4lane
+    tagline: global shutter
     notes: "2.3MP global shutter, 1920x1200"
 
   - name: AR0822
     overlay: ar0822
     driver_package: ar0822-rpi-dkms
-    options: [4lane]          # 4-lane MIPI
-    notes: "8MP rolling shutter, 3840x2160"
+    lane_option: 4lane
+    tagline: HDR
+    notes: "8.3MP rolling shutter, 3840x2160"
 
   - name: IMX283
     overlay: imx283
-    options: []               # 4-lane only (no lane param), needs CM/Pi5
+    tagline: 1-inch
     notes: "20MP rolling shutter, 5472x3648"
 
   - name: IMX462
     overlay: imx462
-    options: [4lane]          # 4-lane MIPI
+    lane_option: 4lane
     mono_option: mono         # color/mono selectable (imx462lqr / imx462llr)
-    notes: "2MP rolling shutter, 1920x1080"
+    tagline: low light
+    notes: "2.1MP rolling shutter, 1920x1080"
 
   - name: IMX477
     overlay: kurokesu-imx477
     model: imx477
     driver_package: imx477-rpi-dkms
-    options: [4lane, link-frequency=750000000]
+    options: [link-frequency=750000000]
+    lane_option: 4lane
+    tagline: 4-lane
     notes: "12.3MP rolling shutter, 4056x3040"
 
   - name: IMX585
     overlay: imx585
     driver_package: imx585-rpi-dkms
-    options: []               # 4-lane default, color/mono selectable, not auto-detected
+    lane_option: 4lane
     mono_option: mono
+    tagline: 4K low light
     notes: "8.3MP rolling shutter, 3840x2160"
 
   - name: OS08E10
     overlay: os08e10
     driver_package: os08e10-rpi-dkms
-    options: [4lane]          # 4-lane MIPI
-    notes: "8MP rolling shutter, 3840x2160"
+    lane_option: 4lane
+    tagline: near-infrared
+    notes: "8.3MP rolling shutter, 3840x2160"
