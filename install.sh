@@ -84,7 +84,7 @@ log "Install user: $CAMLAB_USER (uid=$CAMLAB_UID)"
 APP_DIR="$CAMLAB_APP_DIR"
 "$REPO_DIR/scripts/setup/app-deploy.sh"
 
-# Primitives run from $APP_DIR. Kernel trim before drivers. Overlay-root last
+# Primitives run from $APP_DIR. Kernel trim before drivers
 "$APP_DIR/scripts/setup/deps.sh"
 "$APP_DIR/scripts/setup/kernel.sh"
 "$APP_DIR/scripts/setup/drivers.sh"
@@ -94,7 +94,6 @@ if [ -n "$DISPLAY_OVERLAY" ]; then
 fi
 "$APP_DIR/scripts/setup/config.sh"
 "$APP_DIR/scripts/setup/update.sh"
-"$APP_DIR/scripts/setup/journald.sh"
 "$APP_DIR/scripts/setup/boot.sh"
 "$APP_DIR/scripts/setup/splash.sh"
 "$APP_DIR/scripts/setup/service.sh" --enable
@@ -110,6 +109,8 @@ else
     log "Skipping overlay-root (--no-readonly)"
     READONLY_STAGED=0
 fi
+# After overlay-root, journal moves onto the data mount it creates
+"$APP_DIR/scripts/setup/journald.sh"
 
 header "Installation complete"
 cat <<EOF

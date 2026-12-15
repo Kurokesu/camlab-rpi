@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 UAB Kurokesu
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Installed by journald.sh. Journal on the data mount outlives a read-only boot
+
+[Unit]
+Description=camlab journal on data mount
+RequiresMountsFor=/var/lib/camlab
+# Gone once readonly.sh --revert drops the data image
+ConditionPathIsDirectory=/var/lib/camlab/journal
+
+[Mount]
+What=/var/lib/camlab/journal
+Where=/var/log/journal
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target
