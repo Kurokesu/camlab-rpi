@@ -9,13 +9,13 @@
 # Trade-off: the media no longer boots other Pi family.
 #
 # Then hold what is left, so apt cannot swap the kernel under DKMS sensor
-# modules, where a failed rebuild kills cameras on next boot. Lift only for a
-# validated kernel.
+# modules, where a failed rebuild kills cameras on next boot. camlab's System
+# update lifts it for one run, once every sensor module builds for the new kernel.
 # Safe to re-run (no-op once trimmed). Requires sudo.
 #
 # Usage:
 #   sudo scripts/setup/kernel.sh            # keep the running kernel, then hold
-#   sudo scripts/setup/kernel.sh --unhold   # lift the hold (validated kernel only)
+#   sudo scripts/setup/kernel.sh --unhold   # lift the hold
 #   sudo scripts/setup/kernel.sh --revert   # reinstall the sibling kernel
 #   sudo scripts/setup/kernel.sh --help
 
@@ -105,7 +105,7 @@ if [ "$REVERT" -eq 1 ]; then
     exit 0
 fi
 
-header "Kernel trim - keeping $RUNNING alone"
+header "Kernel trim - running $RUNNING"
 
 mapfile -t DOOMED < <(doomed_packages)
 
@@ -119,7 +119,7 @@ KEEP=(
 )
 
 if [ "${#DOOMED[@]}" -eq 0 ]; then
-    log "Only the running kernel is installed, nothing to purge."
+    log "No older kernel or $SIBLING flavor installed, nothing to purge."
 else
     for pkg in "${DOOMED[@]}"; do
         case " ${KEEP[*]} " in
@@ -146,5 +146,5 @@ if [ "${#KEPT[@]}" -eq 0 ]; then
 else
     apt-mark hold "${KEPT[@]}" >/dev/null
     log "Held: ${KEPT[*]}"
-    log "Lift for a validated kernel with: sudo scripts/setup/kernel.sh --unhold"
+    log "Lift by hand with: sudo scripts/setup/kernel.sh --unhold"
 fi

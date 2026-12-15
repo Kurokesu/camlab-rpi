@@ -8,6 +8,7 @@ name from its caller:
 
     app             camlab-rpi
     driver:<name>   driver_package from data/sensors.yaml
+    system          apt full-upgrade, kernel included
 
 Camera stack rides an app update through deb's Depends, pinned by
 apt-packages. About card lists a row per fork (stack_versions()).
@@ -31,6 +32,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -72,6 +75,13 @@ CONVERGE_SCRIPTS = (
     ("service.sh", "--enable"),
 )
 
+SYSTEM = "system"
+# Debconf prompts and apt-listchanges' news pager would stall a boot nobody watches
+_UNATTENDED = {"DEBIAN_FRONTEND": "noninteractive", "APT_LISTCHANGES_FRONTEND": "none"}
+# kernel.sh holds the kernel between updates, a system update alone moves it
+_HOLD_LIFTED = ("--ignore-hold", "--allow-change-held-packages")
+_KEEP_CONFIG = ("-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold")
+
 FBSPLASH = Path(os.environ.get("CAMLAB_FBSPLASH", "/usr/local/lib/camlab/fbsplash.py"))
 
 # A power cut mid-update retries once, then the update gives up
@@ -107,9 +117,9 @@ def _reason(output: str) -> str:
     return next((line for line in lines if line.startswith("E:")), lines[-1] if lines else "")
 
 
-def _run_logged(cmd: list[str], env: dict[str, str] | None = None) -> None:
+def _run_logged(cmd: list[str]) -> None:
     """Like _run but output goes to the journal, for the long steps of an update boot."""
-    proc = subprocess.run(cmd, check=False, env=env)
+    proc = subprocess.run(cmd, check=False, env={**os.environ, **_UNATTENDED})
     if proc.returncode != 0:
         raise UpdateError(f"{Path(cmd[0]).name} failed (exit {proc.returncode}), see the journal")
 
@@ -146,11 +156,15 @@ def archive_packages() -> set[str]:
     return names
 
 
+def _dpkg_states() -> list[tuple[str, str]]:
+    """(status, package) for every name dpkg knows."""
+    lines = _run(["dpkg-query", "-Wf", r"${db:Status-Status} ${Package}\n"]).splitlines()
+    return [(f[0], f[1]) for f in (line.split() for line in lines) if len(f) > 1]
+
+
 def installed_packages() -> set[str]:
     """Installed package names. Removed-but-configured names are out."""
-    fmt = r"${db:Status-Status} ${Package}\n"
-    lines = _run(["dpkg-query", "-Wf", fmt]).splitlines()
-    return {parts[1] for parts in (line.split() for line in lines) if parts[:1] == ["installed"]}
+    return {package for status, package in _dpkg_states() if status == "installed"}
 
 
 def installed_versions(packages: Sequence[str]) -> dict[str, str]:
@@ -244,6 +258,8 @@ def components(registry: SensorRegistry | None = None) -> list[Component]:
     out = [Component("app", APP_PACKAGE, (APP_PACKAGE,))]
     for model, package in sorted(drivers.items()):
         out.append(Component(f"driver:{model}", f"{model} driver", (package,)))
+    # Names no package, so a survey skips it and Update all never takes it along
+    out.append(Component(SYSTEM, SYSTEM, ()))
     return out
 
 
@@ -297,25 +313,24 @@ def drop_lists() -> int:
     return gone
 
 
-def refresh() -> None:
-    """Refresh the archive index alone, so a slow Debian mirror cannot stall a check."""
+def refresh(full: bool = False) -> None:
+    """Refresh the archive index alone, so a slow Debian mirror cannot stall a check.
+
+    Full refreshes every source, which only a system update waits for.
+    """
     if not ARCHIVE_SOURCES.is_file():
         raise UpdateError(f"{ARCHIVE_SOURCES} missing, archive not enabled on this unit")
-    _run(
-        [
-            "apt-get",
-            "update",
-            # Renaming the archive's suite otherwise wedges refresh until someone
-            # clears /var/lib/apt/lists by hand
-            "--allow-releaseinfo-change",
-            "-o",
-            f"Dir::Etc::sourcelist={ARCHIVE_SOURCES}",
-            "-o",
-            "Dir::Etc::sourceparts=-",
-            "-o",
-            "APT::Get::List-Cleanup=0",
-        ]
-    )
+    archive_only = [
+        "-o",
+        f"Dir::Etc::sourcelist={ARCHIVE_SOURCES}",
+        "-o",
+        "Dir::Etc::sourceparts=-",
+        "-o",
+        "APT::Get::List-Cleanup=0",
+    ]
+    # Renaming the archive's suite otherwise wedges refresh until someone
+    # clears /var/lib/apt/lists by hand
+    _run(["apt-get", "update", "--allow-releaseinfo-change", *([] if full else archive_only)])
 
 
 # update boot
@@ -470,12 +485,14 @@ def _require_writable_root() -> None:
         raise UpdateError("root filesystem is read-only, cannot install")
 
 
-def _refresh_with_retry(progress: _Progress | None = None, tries: int = 6, delay: int = 10) -> None:
+def _refresh_with_retry(
+    progress: _Progress | None = None, full: bool = False, tries: int = 6, delay: int = 10
+) -> None:
     """Networking comes up alongside this boot, so give the archive a minute."""
     dropped, attempt = False, 0
     while True:
         try:
-            refresh()
+            refresh(full)
             return
         except UpdateError as exc:
             attempt += 1
@@ -494,9 +511,7 @@ def _refresh_with_retry(progress: _Progress | None = None, tries: int = 6, delay
 
 def broken_packages() -> list[str]:
     """Packages dpkg left mid-install, the wreckage a power cut leaves behind."""
-    lines = _run(["dpkg-query", "-Wf", r"${db:Status-Status} ${Package}\n"]).splitlines()
-    fields = (line.split() for line in lines)
-    return [f[1] for f in fields if len(f) > 1 and f[0] in BROKEN_STATES]
+    return [package for status, package in _dpkg_states() if status in BROKEN_STATES]
 
 
 def configure_pending(progress: _Progress | None = None) -> None:
@@ -513,10 +528,7 @@ def repair(progress: _Progress | None = None) -> list[str]:
         return []
     if progress:
         progress.step(0.0, "Finishing last update")
-    _run_logged(
-        ["apt-get", "install", "-y", "--reinstall", *broken],
-        env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"},
-    )
+    _run_logged(["apt-get", "install", "-y", "--reinstall", *broken])
     return broken
 
 
@@ -531,28 +543,20 @@ def _report_apt(line: str, progress: _Progress) -> None:
     if kind == "dlstatus":
         progress.step(done * 0.25, "Downloading updates")
     elif kind == "pmstatus":
-        driver = package.endswith("-dkms")
+        # Kernel headers set up is where DKMS builds every driver for that kernel
+        driver = package.endswith("-dkms") or package.startswith("linux-headers-")
         progress.step(
             0.25 + done * 0.75,
             "Rebuilding camera drivers" if driver else "Installing updates",
         )
 
 
-def _install(packages: Sequence[str], progress: _Progress) -> None:
+def _apt(args: Sequence[str], progress: _Progress) -> None:
     """apt on a status pipe, so the splash follows the real work instead of jumping."""
     read_fd, write_fd = os.pipe()
     proc = subprocess.Popen(
-        [
-            "apt-get",
-            "install",
-            "-y",
-            "--only-upgrade",
-            "--no-install-recommends",
-            "-o",
-            f"APT::Status-Fd={write_fd}",
-            *packages,
-        ],
-        env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"},
+        ["apt-get", "-o", f"APT::Status-Fd={write_fd}", *args],
+        env={**os.environ, **_UNATTENDED},
         pass_fds=(write_fd,),
     )
     os.close(write_fd)
@@ -561,6 +565,88 @@ def _install(packages: Sequence[str], progress: _Progress) -> None:
             _report_apt(line, progress)
     if proc.wait() != 0:
         raise UpdateError(f"apt-get failed (exit {proc.returncode}), see the journal")
+
+
+def _install(packages: Sequence[str], progress: _Progress) -> None:
+    _apt(["install", "-y", "--only-upgrade", "--no-install-recommends", *packages], progress)
+
+
+def simulate_upgrade() -> tuple[list[str], list[str]]:
+    """(installs, removals) full-upgrade would make with the kernel hold lifted."""
+    installs, removals = [], []
+    for line in _run(["apt-get", "-s", "full-upgrade", *_HOLD_LIFTED]).splitlines():
+        kind, _, rest = line.partition(" ")
+        if kind == "Inst":
+            installs.append(rest.split(" ", 1)[0])
+        elif kind == "Remv":
+            removals.append(rest.split(" ", 1)[0])
+    return installs, removals
+
+
+def new_kernel_headers(installs: Iterable[str]) -> str:
+    """Headers package of a new kernel for the running flavor, empty when the kernel stays."""
+    flavor = os.uname().release.rpartition("-rpi-")[2]
+    pattern = re.compile(rf"linux-headers-\d\S*-rpi-{re.escape(flavor)}")
+    return next((name for name in installs if pattern.fullmatch(name)), "")
+
+
+def dkms_missing(kernel: str) -> list[str]:
+    """DKMS modules installed for the running kernel but not for kernel."""
+    if not shutil.which("dkms"):
+        return []
+
+    def built(release: str) -> set[str]:
+        lines = _run(["dkms", "status", "-k", release]).splitlines()
+        return {line.split("/", 1)[0] for line in lines if ": installed" in line}
+
+    return sorted(built(os.uname().release) - built(kernel))
+
+
+def prebuild_drivers(headers: str, progress: _Progress) -> None:
+    """Install a new kernel's headers alone, which builds every DKMS driver for it.
+
+    A driver that does not build takes the headers back out, so the image never goes in.
+    """
+    kernel = headers.removeprefix("linux-headers-")
+    try:
+        _apt(["install", "-y", "--no-install-recommends", headers], progress)
+        missing = dkms_missing(kernel)
+        error = f"{', '.join(missing)} did not build" if missing else ""
+    except UpdateError as exc:
+        error = str(exc)
+    if not error:
+        return
+    release = kernel.rpartition("-rpi-")[0]
+    leftovers = [p for s, p in _dpkg_states() if s != "not-installed" and release in p]
+    if leftovers:
+        _run_logged(["apt-get", "purge", "-y", *leftovers])
+    raise UpdateError(f"kernel {kernel} not installed: {error}")
+
+
+def upgrade_system(progress: _Progress) -> None:
+    """apt full-upgrade with the kernel hold lifted for this run only.
+
+    apt sets up a new kernel image ahead of its headers, so the image would take over
+    boot before DKMS built a single driver for it. Headers go in first instead.
+    """
+    kernel_sh = str(SETUP_DIR / "kernel.sh")
+    # Running the kernel the last system update brought, so the one it replaced goes
+    _run_logged([kernel_sh])
+    installs, removals = simulate_upgrade()
+    keep = {p for c in components() for p in c.packages}
+    doomed = sorted(keep.intersection(removals))
+    if doomed:
+        raise UpdateError(f"system update would remove {', '.join(doomed)}")
+    if not installs:
+        print("system up to date")
+        return
+    headers = new_kernel_headers(installs)
+    if headers:
+        progress.phase(0.10, 0.40, "Rebuilding camera drivers")
+        prebuild_drivers(headers, progress)
+    progress.phase(0.40 if headers else 0.10, 0.70, "Downloading updates")
+    _apt(["full-upgrade", "-y", *_HOLD_LIFTED, *_KEEP_CONFIG], progress)
+    _run_logged([kernel_sh])
 
 
 def installed_version(package: str) -> str:
@@ -599,15 +685,18 @@ def run() -> str:
             progress.phase(0.0, 0.10, "Checking for updates")
             _require_writable_root()
             configure_pending(progress)
-            _refresh_with_retry(progress)
+            _refresh_with_retry(progress, full=SYSTEM in ids)
             repair(progress)
-            progress.phase(0.10, 0.70, "Downloading updates")
             packages = sorted({p for i in ids for p in resolve(i).packages})
-            # apt marks every named package manual
-            auto = _run(["apt-mark", "showauto", *packages]).split()
-            _install(packages, progress)
-            if auto:
-                _run(["apt-mark", "auto", *auto])
+            if packages:
+                progress.phase(0.10, 0.70, "Downloading updates")
+                # apt marks every named package manual
+                auto = _run(["apt-mark", "showauto", *packages]).split()
+                _install(packages, progress)
+                if auto:
+                    _run(["apt-mark", "auto", *auto])
+            if SYSTEM in ids:
+                upgrade_system(progress)
             progress.phase(0.70, 0.95, "Applying settings")
             converge(progress)
         except Exception as exc:  # noqa: BLE001 whatever broke, root still relocks
@@ -708,8 +797,7 @@ def inventory(registry: SensorRegistry | None = None) -> list[dict]:
     """Every row About shows, from dpkg and uname alone, so it answers offline.
 
     Not updatable where no press on the row could change the version: a mainline
-    sensor, a driver dpkg does not carry, a stack fork that rides an app update,
-    the kernel that kernel.sh holds.
+    sensor, a driver dpkg does not carry, a stack fork that rides an app update.
     """
     reg = registry or SensorRegistry.load()
     drivers = {s.model: s.driver_package for s in reg if s.driver_package}
@@ -727,7 +815,7 @@ def inventory(registry: SensorRegistry | None = None) -> list[dict]:
     for source, version in sorted(stack_versions(drivers.values()).items()):
         rows.append(_row(f"stack:{source}", source, version, updatable=False))
     # Running kernel, not the held package version, which sits a step ahead until a reboot
-    rows.append(_row("kernel", "kernel", os.uname().release, updatable=False))
+    rows.append(_row(SYSTEM, SYSTEM, os.uname().release))
     return rows
 
 
@@ -845,7 +933,9 @@ def _main(argv: list[str] | None = None) -> int:
             print(f"no update path: {state['blocked']}")
             return 0
         pending = [c["label"] for c in state["components"] if c["pending"]]
-        print(f"updates available: {', '.join(pending)}" if pending else "everything up to date")
+        print(
+            f"updates available: {', '.join(pending)}" if pending else "app and drivers up to date"
+        )
         return 0
     if args.cmd == "apply":
         if not _require_root(args.cmd):
