@@ -818,6 +818,7 @@ class MainWindow(QtWidgets.QMainWindow):
             # Blocked with no display block means firmware brought the panel up
             display_auto_detected=bool(blocked) and not disp["present"],
             blocked_ports=blocked,
+            overlay_exists=self.config.overlay_exists,
             on_apply=self._apply_sensor,
             on_cancel=self._close_modal,
         )

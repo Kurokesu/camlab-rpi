@@ -358,6 +358,25 @@ def test_list_marks_sensor_config_txt_carries_while_another_is_picked(win, cm):
     assert marked == ["AR0822"]
 
 
+@pytest.mark.parametrize(
+    ("name", "overlay", "note"),
+    [("IMX662", "imx662", "Needs System update"), ("IMX585", "imx585", "Driver not installed")],
+)
+def test_sensor_without_overlay_on_unit_says_why_and_cannot_apply(win, cm, name, overlay, note):
+    (cm.overlays_dir / f"{overlay}.dtbo").unlink()
+    card = sensor_card(win)
+    card.sensor_sel.button(name).click()
+    assert card.missing_lbl.text() == note and not card.missing_lbl.isHidden()
+    assert not card.reboot_btn.isEnabled() and not card.apply_btn.isEnabled()
+
+
+def test_sensor_with_overlay_on_unit_shows_no_note(win):
+    card = sensor_card(win)
+    card.sensor_sel.button("IMX832").click()
+    assert card.missing_lbl.isHidden()
+    assert card.apply_btn.isEnabled()
+
+
 def test_picks_show_only_for_sensor_whose_overlay_takes_them(win):
     card = sensor_card(win)
     card.sensor_sel.button("IMX585").click()

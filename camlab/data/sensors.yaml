@@ -11,7 +11,8 @@
 # Fields:
 #   name           display name in the GUI
 #   overlay        dtoverlay token, must exist in /boot/firmware/overlays/
-#   model          libcamera model and kernel module name, defaults to overlay
+#   model          libcamera model, defaults to overlay
+#   driver_name    name kernel log lines open with, defaults to model
 #   driver_package Kurokesu APT DKMS source package.
 #   options        fixed overlay params appended after port
 #   lane_option    overlay param selecting 4 lanes, adds Lanes selector
@@ -72,6 +73,21 @@ sensors:
     mono_option: mono
     tagline: 4K low light
     notes: "8.3MP rolling shutter, 3840x2160"
+
+  - name: IMX662
+    overlay: imx662
+    driver_name: starvis2
+    lane_option: 4lane
+    tagline: STARVIS 2
+    notes: "2.1MP rolling shutter, 1920x1080"
+
+  - name: IMX832
+    overlay: starvis2
+    model: imx832
+    driver_name: starvis2
+    lane_option: 4lane
+    tagline: STARVIS 2
+    notes: "2.1MP rolling shutter, 1920x1080"
 
   - name: IMX908
     overlay: imx908

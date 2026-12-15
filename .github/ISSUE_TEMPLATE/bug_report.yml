@@ -33,6 +33,8 @@ body:
         - IMX462
         - IMX477
         - IMX585
+        - IMX662
+        - IMX832
         - IMX908
         - OS08E10
         - Other

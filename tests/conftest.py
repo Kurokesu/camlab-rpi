@@ -203,6 +203,9 @@ def build_win(qapp, cm: ConfigManager, tmp_path: Path, monkeypatch: pytest.Monke
     main_window = pytest.importorskip("camlab.gui.main_window")
     monkeypatch.delenv("CAMLAB_SCREEN", raising=False)
     monkeypatch.setattr(settings_dialog.network, "is_enabled", lambda: True)
+    # Every sensor bootable, a missing-overlay test unlinks its own
+    for sensor in SensorRegistry.load():
+        (cm.overlays_dir / f"{sensor.overlay}.dtbo").touch()
     built = []
 
     def build(capture: LineSource | None = None):
