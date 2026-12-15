@@ -21,7 +21,7 @@ import pytest
 import camlab
 
 # Absent on a runner, present on a Pi. Any other missing module is a real break
-HARDWARE_DEPS = {"picamera2", "libcamera", "PyQt6", "OpenGL"}
+HARDWARE_DEPS = {"picamera2", "libcamera", "videodev2", "PyQt6", "OpenGL"}
 
 MODULES = sorted(m.name for m in pkgutil.walk_packages(camlab.__path__, "camlab."))
 

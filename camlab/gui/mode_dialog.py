@@ -4,8 +4,9 @@
 """Sensor mode selection card.
 
 Inline SegmentedSelectors (Cage misplaces dropdown popups). Selectors dependent:
-resolution reconciles bit depth, upstream change rebuilds FPS row. Apply persists
-only after MainWindow confirms reconfigure.
+resolution reconciles bit depth, upstream change rebuilds FPS row. HDR switch
+changes the mode list, so a pending switch locks mode rows at the running mode.
+Apply persists only after MainWindow confirms reconfigure.
 """
 
 from __future__ import annotations
@@ -33,7 +34,8 @@ class ModeCard(QtWidgets.QFrame):
         fps_current: float | None,
         fps_fixed: bool,
         hflip: bool,
-        on_apply: Callable[[tuple[int, int], int, float, bool, bool], None],
+        hdr: bool | None,
+        on_apply: Callable[[tuple[int, int], int, float, bool, bool, bool | None], None],
         on_cancel: Callable[[], None],
         compact: bool = False,
     ):
@@ -48,6 +50,7 @@ class ModeCard(QtWidgets.QFrame):
         title = QtWidgets.QLabel("Sensor mode")
         title.setObjectName("modalTitle")
 
+        self.hdr_sel = SegmentedSelector()
         self.res_sel = SegmentedSelector()
         self.depth_sel = SegmentedSelector()
         self.fps_sel = SegmentedSelector()
@@ -61,11 +64,14 @@ class ModeCard(QtWidgets.QFrame):
             [("Fixed", True), ("Exposure driven", False)], current=bool(fps_fixed)
         )
         self.mirror_sel.set_options([("On", True), ("Off", False)], current=bool(hflip))
+        if hdr is not None:
+            self.hdr_sel.set_options([("On", True), ("Off", False)], current=hdr)
 
         # Dirty check uses post-seed values (fps may snap to nearest option)
         self._initial = self._selection()
 
         # Connect after build so seeding stays silent
+        self.hdr_sel.changed.connect(self._on_hdr_changed)
         self.res_sel.changed.connect(self._on_res_changed)
         self.depth_sel.changed.connect(self._on_depth_changed)
         self.fps_sel.changed.connect(self._refresh_apply)
@@ -73,6 +79,8 @@ class ModeCard(QtWidgets.QFrame):
         self.mirror_sel.changed.connect(self._refresh_apply)
 
         form = QtWidgets.QFormLayout()
+        form.addRow("HDR:", self.hdr_sel)
+        form.setRowVisible(self.hdr_sel, hdr is not None)
         form.addRow("Resolution:", self.res_sel)
         form.addRow("Bit depth:", self.depth_sel)
         form.addRow("FPS:", self.fps_sel)
@@ -106,6 +114,7 @@ class ModeCard(QtWidgets.QFrame):
 
     def _selection(self) -> tuple:
         return (
+            self.hdr_sel.current_value(),
             self.res_sel.current_value(),
             self.depth_sel.current_value(),
             self.fps_sel.current_value(),
@@ -116,6 +125,17 @@ class ModeCard(QtWidgets.QFrame):
     def _refresh_apply(self) -> None:
         """Apply is live only when a selection changed."""
         self.apply_btn.setEnabled(self._selection() != self._initial)
+
+    def _on_hdr_changed(self) -> None:
+        running = self.hdr_sel.current_value() == self._initial[0]
+        if not running:
+            _hdr, size, depth, fps, *_ = self._initial
+            self._rebuild_res(size)
+            self._rebuild_depths(depth)
+            self._rebuild_fps(fps)
+        for sel in (self.res_sel, self.depth_sel, self.fps_sel):
+            sel.setEnabled(running)
+        self._refresh_apply()
 
     def _on_res_changed(self) -> None:
         prev_depth = self.depth_sel.current_value()
@@ -156,4 +176,5 @@ class ModeCard(QtWidgets.QFrame):
             float(self.fps_sel.current_value()),
             bool(self.fps_lock_sel.current_value()),
             bool(self.mirror_sel.current_value()),
+            self.hdr_sel.current_value(),
         )

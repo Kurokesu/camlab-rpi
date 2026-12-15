@@ -429,3 +429,47 @@ def test_update_confirm_card_keeps_cancel_on_left_edge(win):
     assert row.itemAt(0).widget().text() == "Cancel"
     assert row.itemAt(1).spacerItem() is not None
     assert row.itemAt(2).widget().text() == "Update"
+
+
+SDR_4K = SensorMode("SRGGB10_CSI2P", (3840, 2160), 10, 45.0)
+HDR_4K = SensorMode("SRGGB12_CSI2P", (3840, 2160), 12, 30.0)
+
+
+def apply_hdr(win) -> None:
+    """Running SDR 4K 10-bit, switch HDR on through mode card."""
+    win.engine.modes = [SDR_4K]
+    win.engine.current_mode = SDR_4K
+    win.engine.fps_current = 30.0
+    win.engine.fps_fixed = True
+    win.engine.hdr = False
+    win._refresh_control_buttons()
+    win._choose_mode()
+    card = win._overlay.card
+    card.hdr_sel.button(True).click()
+    card.apply_btn.click()
+
+
+def test_hdr_lands_on_nearest_mode_hides_exposure_and_gain_and_marks_chip(win, monkeypatch):
+    def switch(on: bool) -> None:
+        win.engine.hdr = on
+        win.engine.modes = [HDR_4K]
+
+    monkeypatch.setattr(win.engine, "set_hdr", switch)
+    assert win._ctrl_buttons["exposure_us"].isVisibleTo(win)
+    apply_hdr(win)
+    assert win.engine.current_mode == HDR_4K
+    assert win.mode_btn.text().endswith("HDR")
+    assert not win._ctrl_buttons["exposure_us"].isVisibleTo(win)
+    assert not win._ctrl_buttons["gain"].isVisibleTo(win)
+
+
+def test_failed_hdr_switch_is_reported_and_running_mode_comes_back(win, monkeypatch):
+    def refused(on: bool) -> None:
+        raise RuntimeError("camera failed to open")
+
+    monkeypatch.setattr(win.engine, "set_hdr", refused)
+    apply_hdr(win)
+    labels = [lbl.text() for lbl in win._overlay.card.findChildren(QtWidgets.QLabel)]
+    assert "HDR change failed" in labels
+    assert win.engine.current_mode == SDR_4K
+    assert win._ctrl_buttons["exposure_us"].isVisibleTo(win)

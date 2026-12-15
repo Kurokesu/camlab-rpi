@@ -57,6 +57,16 @@ def test_reconfigure_drops_every_import(stream):
     assert list(display_stream.buffers.values()) == [new]
 
 
+def test_reopened_camera_drops_every_import(stream):
+    display_stream, _, deleted = stream
+    old = display_stream.buffer_for(request("a"))
+    # Fresh camera counts stops from zero, so the count alone could match
+    display_stream.rebind(SimpleNamespace(stop_count=0))
+    new = display_stream.buffer_for(request("b"))
+    assert sorted(deleted) == sorted([old.texture, old.luma])
+    assert list(display_stream.buffers.values()) == [new]
+
+
 @pytest.mark.parametrize(
     ("source", "expect"),
     [

@@ -19,7 +19,7 @@ explicit_package_bases = true
 
 [[tool.mypy.overrides]]
 # No type hints shipped. Pytest puts tests/ on sys.path for conftest
-module = ["libcamera", "libcamera.*", "picamera2", "picamera2.*", "OpenGL.*", "conftest"]
+module = ["libcamera", "libcamera.*", "picamera2", "picamera2.*", "videodev2", "OpenGL.*", "conftest"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

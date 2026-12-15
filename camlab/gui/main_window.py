@@ -15,7 +15,7 @@ from ..display import Backlight, DisplayManager, Topology
 from ..dsi_panels import PanelRegistry
 from ..focus_metric import FocusSampler
 from ..integrity import IntegrityMonitor, LineSource, LogClassifier, tint_severity
-from ..modes import mode_for
+from ..modes import mode_for, resolve_initial_mode
 from ..qt import Qt, QtCore, QtGui, QtWidgets, Slot
 from ..sensors import SensorRegistry
 from ..settings import SettingsStore
@@ -431,12 +431,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def _refresh_mode_status(self) -> None:
         """Update the merged Mode chip. Compact drops the format token."""
         m = self.engine.current_mode
+        hdr = " HDR" if self.engine.hdr else ""
         if m is None:
             self.mode_btn.setText(" --" if self._profile.compact else " Mode: --")
         elif self._profile.compact:
-            self.mode_btn.setText(f" {m.width}x{m.height}")
+            self.mode_btn.setText(f" {m.width}x{m.height}{hdr}")
         else:
-            self.mode_btn.setText(f" Mode: {m.label()}")
+            self.mode_btn.setText(f" Mode: {m.label()}{hdr}")
         self.mode_btn.setIcon(icons.icon("tune", self._profile.icon_px))
 
     def _refresh_control_buttons(self) -> None:
@@ -719,6 +720,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.engine.fps_current,
             self.engine.fps_fixed,
             self.engine.hflip,
+            self.engine.hdr,
             on_apply=self._apply_mode,
             on_cancel=self._close_modal,
             compact=self._profile.compact,
@@ -726,9 +728,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self._open_modal(card)
 
     def _apply_mode(
-        self, size: tuple[int, int], bit_depth: int, fps: float, fps_fixed: bool, hflip: bool
+        self,
+        size: tuple[int, int],
+        bit_depth: int,
+        fps: float,
+        fps_fixed: bool,
+        hflip: bool,
+        hdr: bool | None,
     ) -> None:
         self._close_modal()
+        if hdr is not None and hdr != self.engine.hdr:
+            self._apply_hdr(hdr, fps_fixed, hflip)
+            return
         mode = mode_for(self.engine.modes, size, int(bit_depth))
         if mode is None:
             self._show_message("Mode unavailable", "That mode is no longer available")
@@ -741,12 +752,47 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         overlay = self.config.get_current().get("overlay") or ""
         self.settings.set_mode(
-            overlay, size, int(bit_depth), float(fps), fps_fixed, self.engine.hflip
+            overlay, size, int(bit_depth), float(fps), fps_fixed, self.engine.hflip, bool(hdr)
         )
         self.monitor.reset()
         self._refresh_mode_status()
         # New mode may re-clamp manual values
         self._persist_timer.start()
+
+    def _apply_hdr(self, hdr: bool, fps_fixed: bool, hflip: bool) -> None:
+        """Reopen camera with sensor HDR switched, on the nearest mode it offers."""
+        cur = self.engine.current_mode
+        pick = (
+            {"size": cur.size, "bit_depth": cur.bit_depth, "fps": self.engine.fps_current}
+            if cur
+            else None
+        )
+        error: Exception | None = None
+        try:
+            self.engine.set_hdr(hdr)
+        except Exception as exc:
+            log.exception("HDR change failed")
+            error = exc
+        try:
+            mode, fps = resolve_initial_mode(self.engine.modes, pick)
+            self.engine.configure_mode(mode, fps, self._mode_avail, fps_fixed, hflip=hflip)
+            self.engine.start()
+        except Exception as exc:
+            log.exception("camera restart failed")
+            error = error or exc
+        else:
+            if error is None:
+                overlay = self.config.get_current().get("overlay") or ""
+                self.settings.set_mode(
+                    overlay, mode.size, mode.bit_depth, fps, fps_fixed, self.engine.hflip, hdr
+                )
+        self.monitor.reset()
+        self._refresh_mode_status()
+        self._refresh_control_buttons()
+        # HDR drops manual exposure and gain
+        self._persist_timer.start()
+        if error is not None:
+            self._show_message("HDR change failed", str(error))
 
     def _display_name_current(self, disp: dict) -> str | None:
         """Catalog name for the current display block, raw overlay when off-catalog."""
