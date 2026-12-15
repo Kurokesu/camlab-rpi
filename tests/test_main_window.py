@@ -16,9 +16,9 @@ main_window = pytest.importorskip("camlab.gui.main_window")
 from camlab import config_manager
 from camlab.gui.about_dialog import AboutCard
 from camlab.gui.mirror_view import MirrorView
+from camlab.gui.sensor_dialog import SensorList
 from camlab.gui.status_strip import StatusStrip
 from camlab.gui.style import COMPACT, REGULAR, build_stylesheet
-from camlab.gui.widgets import ScrollRow
 from camlab.integrity import IntegrityStats, NullCapture
 from camlab.modes import SensorMode
 from camlab.qt import QtCore, QtWidgets
@@ -312,22 +312,70 @@ def test_sensor_card_footer_fits_compact_panel(win):
     assert card.sizeHint().width() <= avail
 
 
-def test_sensor_row_scrolls_on_compact_panel_and_keeps_selection_in_view(win, cm):
-    """Registry outgrowing DSI scrolls sensor row, card stays within panel."""
-    sensors = [Sensor(f"SENSOR{i:02d}", f"sensor{i:02d}") for i in range(12)]
-    win.registry = SensorRegistry(sensors)
+def test_sensor_list_scrolls_on_compact_panel_and_keeps_selection_in_view(win, cm):
+    """Registry outgrowing DSI scrolls sensor list, card stays within panel."""
+    win.registry = SensorRegistry([Sensor(f"SENSOR{i:02d}", f"sensor{i:02d}") for i in range(12)])
     (cm.overlays_dir / "sensor11.dtbo").touch()
     cm._rewrite_in_place("sensor11", "cam1", [])
     win._on_topology_changed(DSI_ONLY)
     card = sensor_card(win)
     QtWidgets.QApplication.processEvents()
     inset = win._overlay.layout().contentsMargins()
-    assert card.width() <= win._overlay.width() - inset.left() - inset.right()
-    row = card.findChild(ScrollRow)
-    assert card.sensor_sel.width() > row.viewport().width()
+    assert card.height() <= win._overlay.height() - inset.top() - inset.bottom()
+    area = card.findChild(SensorList)
+    assert area.verticalScrollBar().maximum() > 0
     last = card.sensor_sel.button("SENSOR11")
-    shown = row.viewport().rect()
-    assert shown.contains(last.geometry().translated(-row.horizontalScrollBar().value(), 0))
+    shown = area.viewport().rect().translated(0, area.verticalScrollBar().value())
+    assert shown.contains(last.geometry())
+
+
+def test_sensor_list_shows_every_sensor_on_monitor(win):
+    """Monitor has room, so no sensor hides behind scrolling."""
+    win.resize(1920, 1080)
+    win._on_topology_changed(MONITOR_ONLY)
+    area = sensor_card(win).findChild(SensorList)
+    QtWidgets.QApplication.processEvents()
+    assert area.verticalScrollBar().maximum() == 0
+
+
+def test_new_sensor_starts_on_four_lanes_and_reopened_one_keeps_its_lanes(win, cm):
+    (cm.overlays_dir / "ar0822.dtbo").touch()
+    cm._rewrite_in_place("ar0822", "cam1", [])
+    card = sensor_card(win)
+    assert card.lanes_sel.current_value() is False
+    card.sensor_sel.button("IMX585").click()
+    assert card.lanes_sel.current_value() is True
+    card.sensor_sel.button("AR0822").click()
+    assert card.lanes_sel.current_value() is False
+
+
+def test_list_marks_sensor_config_txt_carries_while_another_is_picked(win, cm):
+    (cm.overlays_dir / "ar0822.dtbo").touch()
+    cm._rewrite_in_place("ar0822", "cam1", [])
+    card = sensor_card(win)
+    card.sensor_sel.button("IMX585").click()
+    marked = [n for n in win.registry.names if card.sensor_sel.button(n).property("current")]
+    assert marked == ["AR0822"]
+
+
+def test_picks_show_only_for_sensor_whose_overlay_takes_them(win):
+    card = sensor_card(win)
+    card.sensor_sel.button("IMX585").click()
+    assert not card.variant_sel.isHidden() and not card.lanes_sel.isHidden()
+    card.sensor_sel.button("IMX283").click()
+    assert card.variant_sel.isHidden() and card.variant_lbl.isHidden()
+    assert card.lanes_sel.isHidden() and card.lanes_lbl.isHidden()
+
+
+def test_apply_writes_operator_picks_into_camera_line(win, monkeypatch):
+    written = []
+    monkeypatch.setattr(win.config, "apply", lambda *args: written.append(args))
+    monkeypatch.setattr(main_window, "poweroff", lambda: None)
+    card = sensor_card(win)
+    card.sensor_sel.button("IMX585").click()
+    card.variant_sel.button(True).click()
+    card.apply_btn.click()
+    assert written == [("imx585", "cam1", ["4lane", "mono"])]
 
 
 def test_compact_sensor_card_width_ignores_registry_size(win):
@@ -337,41 +385,6 @@ def test_compact_sensor_card_width_ignores_registry_size(win):
     win._close_modal()
     win.registry = SensorRegistry([Sensor(f"SENSOR{i:02d}", f"sensor{i:02d}") for i in range(12)])
     assert sensor_card(win).sizeHint().width() == width
-
-
-def test_clipped_sensor_row_nudges_toward_hidden_sensors(win, cm):
-    """Forward from first sensor, back from last."""
-    win.registry = SensorRegistry([Sensor(f"SENSOR{i:02d}", f"sensor{i:02d}") for i in range(12)])
-    win._on_topology_changed(DSI_ONLY)
-    leans = []
-    for overlay in ("sensor00", "sensor11"):
-        (cm.overlays_dir / f"{overlay}.dtbo").touch()
-        cm._rewrite_in_place(overlay, "cam1", [])
-        row = sensor_card(win).findChild(ScrollRow)
-        QtWidgets.QApplication.processEvents()
-        start = row.horizontalScrollBar().value()
-        row.nudge()
-        leans.append(row._hint.keyValueAt(0.45) - start)
-        win._close_modal()
-    assert leans[0] > 0 > leans[1]
-
-
-def test_open_sensor_card_follows_chrome_between_displays(win, qapp):
-    """Monitor shows every sensor, back on DSI row clips again and nudges."""
-    win.registry = SensorRegistry([Sensor(f"SENSOR{i:02d}", f"sensor{i:02d}") for i in range(12)])
-    win._on_topology_changed(BOTH)
-    win.claim_display(True)
-    card = sensor_card(win)
-    row = card.findChild(ScrollRow)
-    win.claim_display(False)
-    qapp.processEvents()
-    assert row.sizeHint().width() == card.sensor_sel.sizeHint().width()
-    row._hint_delay.stop()
-    win.claim_display(True)
-    qapp.processEvents()
-    assert row.sizeHint().width() == 0
-    assert row.horizontalScrollBar().maximum() > 0
-    assert row._hint_delay.isActive()
 
 
 def test_open_mode_card_relabels_between_displays_and_keeps_selection(win):
@@ -416,14 +429,3 @@ def test_update_confirm_card_keeps_cancel_on_left_edge(win):
     assert row.itemAt(0).widget().text() == "Cancel"
     assert row.itemAt(1).spacerItem() is not None
     assert row.itemAt(2).widget().text() == "Update"
-
-
-def test_sensor_row_shows_every_sensor_on_monitor(win):
-    """Monitor has room, so no sensor hides behind scrolling and row stays still."""
-    win.resize(1920, 1080)
-    win._on_topology_changed(MONITOR_ONLY)
-    row = sensor_card(win).findChild(ScrollRow)
-    QtWidgets.QApplication.processEvents()
-    assert row.horizontalScrollBar().maximum() == 0
-    row.nudge()
-    assert row._hint.state() == QtCore.QAbstractAnimation.State.Stopped
