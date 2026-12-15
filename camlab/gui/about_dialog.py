@@ -169,7 +169,7 @@ class AboutCard(QtWidgets.QFrame):
         if self._state.get("checked") and not updater.pending_ids(self._state):
             return "Up to date"
         if (self._state.get("last_run") or {}).get("error"):
-            # Still pending next to its Update button. update.log carries apt's words
+            # Still pending next to its Update button. Update boot's journal carries apt's words
             return "Last update failed"
         return ""
 

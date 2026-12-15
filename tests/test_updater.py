@@ -519,7 +519,6 @@ class TestRun:
         mounts = tmp_path / "mounts"
         mounts.write_text("/dev/mmcblk0p2 / ext4 rw,relatime 0 0\n")
         monkeypatch.setattr(updater, "MOUNTS", mounts)
-        monkeypatch.setattr(updater, "_save_log", lambda: None)
         monkeypatch.setattr(updater, "configure_pending", lambda progress=None: None)
         monkeypatch.setattr(updater, "repair", lambda progress=None: [])
         monkeypatch.setattr(updater, "_refresh_with_retry", lambda progress=None: None)
@@ -691,25 +690,6 @@ class TestRepair:
         monkeypatch.setattr(progress, "step", lambda done, label=None: pytest.fail("painted"))
         self.feed(monkeypatch, "installed camlab-rpi\n")
         updater.configure_pending(progress)
-
-
-class TestLogCopy:
-    """A boot that comes up locked keeps its journal in RAM, so the record needs a copy."""
-
-    @pytest.fixture(autouse=True)
-    def data_mount(self, tmp_path: Path, monkeypatch) -> Path:
-        monkeypatch.setenv("CAMLAB_UPDATE_FILE", str(tmp_path / "update.json"))
-        return tmp_path
-
-    def test_journal_lands_beside_record(self, data_mount: Path, monkeypatch):
-        monkeypatch.setattr(updater, "_run", lambda cmd, env=None: "journal text\n")
-        updater._save_log()
-        assert (data_mount / "update.log").read_text() == "journal text\n"
-
-    def test_missing_journal_is_not_failure(self, data_mount: Path, monkeypatch):
-        monkeypatch.setattr(updater, "_run", raiser("no journal"))
-        updater._save_log()
-        assert not (data_mount / "update.log").exists()
 
 
 class TestSplashProgress:
@@ -960,6 +940,9 @@ class TestCli:
         )
         updater._main(["apply", "--no-reboot"])
         assert self.armed == [["app"]]
+
+    def test_savelog_from_older_update_unit_succeeds(self):
+        assert updater._main(["savelog"]) == 0
 
     def test_show_takes_one_id(self, capsys):
         updater._main(["show", "driver:ar0234"])
