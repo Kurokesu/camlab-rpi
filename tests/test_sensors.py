@@ -18,6 +18,14 @@ def test_model_defaults_to_overlay():
     assert Sensor("AR0822", "ar0822").model == "ar0822"
 
 
+def test_driver_name_defaults_to_model():
+    """One driver covers several chips, so its log lines can name neither overlay nor model."""
+    assert Sensor("IMX477", "kurokesu-imx477", model="imx477").driver_name == "imx477"
+    assert Sensor("IMX832", "starvis2", model="imx832", driver_name="starvis2").driver_name == (
+        "starvis2"
+    )
+
+
 def test_overlay_options_put_lane_first_and_variant_last():
     sensor = Sensor(
         "IMX585", "imx585", options=("always-on",), mono_option="mono", lane_option="4lane"

@@ -19,6 +19,8 @@ Kiosk app for live preview and testing MIPI CSI camera modules on Raspberry Pi.
 [![Sony IMX462](https://img.shields.io/badge/Sony-IMX462-008E9B?style=flat-square)](https://www.kurokesu.com/item/462C-CSI-M12)
 [![Sony IMX477](https://img.shields.io/badge/Sony-IMX477-008E9B?style=flat-square)](https://www.kurokesu.com/item/477C-CSI-M12)
 [![Sony IMX585](https://img.shields.io/badge/Sony-IMX585-008E9B?style=flat-square)](https://www.kurokesu.com/item/585C-CSI-CS)
+[![Sony IMX662](https://img.shields.io/badge/Sony-IMX662-008E9B?style=flat-square)](https://www.kurokesu.com/item/CAM-CSI)
+[![Sony IMX832](https://img.shields.io/badge/Sony-IMX832-008E9B?style=flat-square)](https://www.kurokesu.com/item/CAM-CSI)
 [![Sony IMX908](https://img.shields.io/badge/Sony-IMX908-008E9B?style=flat-square)](https://www.kurokesu.com/item/CAM-CSI)
 
 *Camera modules based on these sensors are available at [kurokesu.com](https://www.kurokesu.com/item/CAM-CSI)*

@@ -84,6 +84,7 @@ class SensorCard(QtWidgets.QFrame):
         current_display: str | None,
         display_auto_detected: bool,
         blocked_ports: set[str],
+        overlay_exists: Callable[[str], bool],
         on_apply: Callable[[str, str, bool, bool, str | None, bool], None],
         on_cancel: Callable[[], None],
     ):
@@ -91,6 +92,7 @@ class SensorCard(QtWidgets.QFrame):
         self.setObjectName("modalCard")
         self.setMinimumWidth(420)
         self._registry = registry
+        self._overlay_exists = overlay_exists
         self._on_apply = on_apply
         self._display_auto_detected = bool(display_auto_detected)
         self._blocked_ports = set(blocked_ports)
@@ -112,6 +114,8 @@ class SensorCard(QtWidgets.QFrame):
         self.name_lbl.setObjectName("modalTitle")
         self.notes_lbl = QtWidgets.QLabel()
         self.notes_lbl.setObjectName("modalText")
+        self.missing_lbl = QtWidgets.QLabel()
+        self.missing_lbl.setObjectName("dialogNote")
 
         form = QtWidgets.QFormLayout()
         self.sensor_sel = SegmentedSelector(vertical=True)
@@ -160,6 +164,7 @@ class SensorCard(QtWidgets.QFrame):
         form.addRow("CSI port:", self.port_sel)
         form.addRow("Touch display:", self.display_sel)
         form.addRow(self.wiring_note)
+        form.addRow(self.missing_lbl)
         heading = QtWidgets.QHBoxLayout()
         heading.setSpacing(12)
         heading.addWidget(self.name_lbl)
@@ -254,7 +259,7 @@ class SensorCard(QtWidgets.QFrame):
         self.wiring_note.setVisible(bool(text))
 
     def _refresh_apply(self) -> None:
-        """Both apply buttons go live only on selection change."""
+        """Both apply buttons go live only on selection change to a sensor this unit can boot."""
         selected = (
             self.sensor_sel.current_value(),
             self.port_sel.current_value(),
@@ -269,15 +274,21 @@ class SensorCard(QtWidgets.QFrame):
             self._init_four_lane,
             self._init_display,
         )
-        changed = selected != initial
-        self.reboot_btn.setEnabled(changed)
-        self.apply_btn.setEnabled(changed)
+        live = selected != initial and not self.missing_lbl.text()
+        self.reboot_btn.setEnabled(live)
+        self.apply_btn.setEnabled(live)
 
     def _update_notes(self, sensor_name: str | None) -> None:
         sensor = self._registry.by_name(sensor_name) if sensor_name else None
         self.name_lbl.setText(sensor_name or "")
         self.notes_lbl.setText(sensor.notes if sensor else "")
         self.notes_lbl.setVisible(bool(self.notes_lbl.text()))
+        missing = ""
+        if sensor and not self._overlay_exists(sensor.overlay):
+            # Mainline overlays arrive with a newer kernel
+            missing = "Driver not installed" if sensor.driver_package else "Needs System update"
+        self.missing_lbl.setText(missing)
+        self.missing_lbl.setVisible(bool(missing))
 
     def _rebuild_picks(self, sensor_name: str | None, mono: bool, four_lane: bool) -> None:
         sensor = self._registry.by_name(sensor_name) if sensor_name else None
