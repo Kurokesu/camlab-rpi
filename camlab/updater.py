@@ -618,7 +618,6 @@ def run() -> str:
     except Exception as exc:  # noqa: BLE001 ExecStopPost retries it, but say so in the record
         error = error or f"relock failed: {exc}"
     _record_run(ids, error)
-    _save_log()
     progress.finish("Rebooting")
     return error
 
@@ -632,17 +631,6 @@ def _record_run(ids: Sequence[str], error: str) -> None:
     state["checked"] = _now()
     state["last_run"] = {"finished": _now(), "components": list(ids), "error": error}
     write_state(state)
-
-
-def _save_log() -> None:
-    """The journal of a locked boot lives in RAM, so keep a copy beside the record."""
-    path = default_state_file().parent / "update.log"
-    try:
-        text = _run(["journalctl", "-b", "-u", "camlab-update.service", "--no-pager"])
-        path.write_text(text, encoding="utf-8", errors="replace")
-        path.chmod(0o644)
-    except Exception as exc:  # noqa: BLE001 a missing log must not fail a good update
-        print(f"could not copy the journal: {exc}", file=sys.stderr)
 
 
 # survey and state file
@@ -835,7 +823,8 @@ def _main(argv: list[str] | None = None) -> int:
     p_apply.add_argument("--no-reboot", action="store_true", help="arm only, reboot by hand")
     sub.add_parser("run", help="install the armed plan, for the update boot only (root)")
     sub.add_parser("relock", help="drop the writable boot token (root)")
-    sub.add_parser("savelog", help="copy this boot's update journal beside the record (root)")
+    # Update units before 1.3 call it ahead of their reboot, and a failing ExecStopPost skips it
+    sub.add_parser("savelog")
     args = ap.parse_args(argv)
 
     if args.cmd == "status":
@@ -886,9 +875,6 @@ def _main(argv: list[str] | None = None) -> int:
         relock()
         return 0
     if args.cmd == "savelog":
-        if not _require_root(args.cmd):
-            return 2
-        _save_log()
         return 0
     return 1
 
