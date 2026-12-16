@@ -449,6 +449,7 @@ class TestCmdline:
     def readonly_root(self, tmp_path: Path, monkeypatch) -> Path:
         cmdline = tmp_path / "cmdline.txt"
         cmdline.write_text("console=serial0,115200 root=PARTUUID=abc rootwait quiet\n")
+        monkeypatch.setenv("CAMLAB_UPDATE_FILE", str(tmp_path / "update.json"))
         monkeypatch.setattr(updater, "CMDLINE", cmdline)
         monkeypatch.setattr(updater, "_boot_rw", lambda: None)
         monkeypatch.setattr(updater, "OVERLAY_CONF", tmp_path / "overlayroot.local.conf")
@@ -478,6 +479,13 @@ class TestCmdline:
         before = readonly_root.read_text().split()
         updater.relock()
         assert readonly_root.read_text().split() == before
+
+    def test_relock_waits_while_kernel_is_staged(self, readonly_root: Path):
+        """Boot that drops a failed kernel has to purge its packages."""
+        updater.unlock_next_boot()
+        updater.write_state({"version": 1}, updater.trial_file())
+        updater.relock()
+        assert updater.WRITABLE in readonly_root.read_text()
 
     def test_writable_root_keeps_cmdline_untouched(self, readonly_root: Path, monkeypatch):
         """No overlay config means the root is already writable, nothing to flip."""
@@ -534,6 +542,7 @@ class TestRun:
         monkeypatch.setattr(updater, "converge", lambda progress=None: True)
         self.full_refresh: list[bool] = []
         self.upgraded = 0
+        self.staging = ""
         monkeypatch.setattr(updater, "upgrade_system", self.upgrade_system)
         monkeypatch.setattr(updater, "survey", lambda reg=None: {"version": 1, "components": []})
         self.installed: list[list[str]] = []
@@ -555,6 +564,8 @@ class TestRun:
 
     def upgrade_system(self, progress) -> None:
         self.upgraded += 1
+        if self.staging:
+            updater.write_state({"version": 1, "kernel": self.staging}, updater.trial_file())
 
     def arm(self, attempts: int = 0, ids: tuple[str, ...] = ("app",)) -> None:
         plan = {"version": 1, "ids": list(ids), "attempts": attempts, "armed": "now"}
@@ -654,6 +665,32 @@ class TestRun:
         assert "cmdline.txt missing" in updater.run()
         assert "cmdline.txt missing" in updater.read_state()["last_run"]["error"]
 
+    def test_staged_kernel_leaves_record_to_its_trial(self):
+        self.staging = "6.18.65+rpt-rpi-2712"
+        self.arm(ids=("system",))
+        assert updater.run() == ""
+        assert "last_run" not in updater.read_state()
+        assert updater.read_plan() == {}
+
+    def test_staging_cut_short_is_dropped_before_work(self, monkeypatch):
+        """Its kernel never booted, so staging starts over."""
+        order: list[str] = []
+
+        def drop(kernel: str) -> None:
+            order.append(kernel)
+            updater.trial_file().unlink()
+
+        monkeypatch.setattr(updater, "drop_kernel", drop)
+        monkeypatch.setattr(
+            updater, "configure_pending", lambda progress=None: order.append("dpkg")
+        )
+        kernel = "6.18.65+rpt-rpi-2712"
+        updater.write_state({"version": 1, "kernel": kernel}, updater.trial_file())
+        self.arm(ids=("system",))
+        assert updater.run() == ""
+        assert (order, self.upgraded) == ([kernel, "dpkg"], 1)
+        assert updater.read_state()["last_run"]["error"] == ""
+
     def test_last_install_is_finished_before_this_one(self, monkeypatch):
         """A power cut leaves dpkg mid-install, and apt then refuses every later update."""
         order = []
@@ -681,11 +718,18 @@ class TestSystemUpgrade:
         "Conf linux-image-6.18.65+rpt-rpi-2712 (1:6.18.65-1+rpt1 stable [arm64])\n"
     )
 
+    UPGRADE_ONLY = "Inst network-manager [1.52.1-1+rpt4] (1.52.1-1+rpt5 stable [arm64])\n"
+
     @pytest.fixture(autouse=True)
-    def unit(self, monkeypatch):
+    def unit(self, tmp_path: Path, monkeypatch):
         """Running kernel with one DKMS driver, apt and kernel.sh recorded rather than run."""
         monkeypatch.setattr(
             updater.os, "uname", lambda: SimpleNamespace(release=self.RUNNING), raising=False
+        )
+        monkeypatch.setenv("CAMLAB_UPDATE_FILE", str(tmp_path / "update.json"))
+        self.staged: list[str] = []
+        monkeypatch.setattr(
+            updater, "stage_kernel", lambda kernel, progress: self.staged.append(kernel)
         )
         monkeypatch.setattr(updater.shutil, "which", lambda name: f"/usr/sbin/{name}")
         monkeypatch.setattr(
@@ -699,11 +743,9 @@ class TestSystemUpgrade:
         )
         self.simulated = self.WITH_KERNEL
         self.built = {self.RUNNING: ["ar0822-rpi-dkms"], self.NEW: ["ar0822-rpi-dkms"]}
-        self.dpkg: list[tuple[str, str]] = []
         self.apt: list[list[str]] = []
         self.logged: list[list[str]] = []
         monkeypatch.setattr(updater, "_run", self.run)
-        monkeypatch.setattr(updater, "_dpkg_states", lambda: self.dpkg)
         monkeypatch.setattr(updater, "_apt", lambda args, progress: self.apt.append(list(args)))
         monkeypatch.setattr(updater, "_run_logged", lambda cmd: self.logged.append(cmd))
 
@@ -717,49 +759,32 @@ class TestSystemUpgrade:
     def verbs(self) -> list[str]:
         return [args[0] for args in self.apt]
 
-    def test_headers_go_in_alone_before_full_upgrade(self):
-        """apt sets up a kernel image ahead of its headers, so DKMS would build too late."""
+    def test_new_kernel_is_staged_ahead_of_full_upgrade(self):
+        """Failed kernel then leaves nothing else moved."""
         updater.upgrade_system(updater._Progress())
-        assert self.apt[0] == [
-            "install",
-            "-y",
-            "--no-install-recommends",
-            f"linux-headers-{self.NEW}",
-        ]
-        assert self.verbs() == ["install", "full-upgrade"]
+        assert (self.staged, self.apt) == ([self.NEW], [])
 
     def test_full_upgrade_lifts_hold_and_keeps_config_files(self):
+        self.simulated = self.UPGRADE_ONLY
         updater.upgrade_system(updater._Progress())
         upgrade = self.apt[-1]
         assert {"--ignore-hold", "Dpkg::Options::=--force-confold"} <= set(upgrade)
 
-    def test_kernel_sh_trims_before_and_holds_after(self):
+    def test_kernel_sh_trims_only_after_full_upgrade(self, monkeypatch):
+        """Metapackages still depend on the replaced kernel until full-upgrade moves them."""
+        self.simulated = self.UPGRADE_ONLY
+        order: list[str] = []
+        monkeypatch.setattr(updater, "_apt", lambda args, progress: order.append(args[0]))
+        monkeypatch.setattr(updater, "_run_logged", lambda cmd: order.append(Path(cmd[0]).name))
         updater.upgrade_system(updater._Progress())
-        assert [Path(cmd[0]).name for cmd in self.logged] == ["kernel.sh", "kernel.sh"]
+        assert order == ["full-upgrade", "kernel.sh"]
 
-    def test_driver_that_does_not_build_keeps_running_kernel(self):
-        self.built[self.NEW] = []
-        self.dpkg = [
-            ("half-configured", f"linux-headers-{self.NEW}"),
-            ("installed", "linux-headers-6.18.65+rpt-common-rpi"),
-            ("installed", f"linux-headers-{self.RUNNING}"),
-            ("not-installed", "linux-kbuild-6.18.65+rpt"),
-        ]
-        with pytest.raises(UpdateError, match="ar0822-rpi-dkms did not build"):
-            updater.upgrade_system(updater._Progress())
-        assert "full-upgrade" not in self.verbs()
-        assert self.logged[-1] == [
-            "apt-get",
-            "purge",
-            "-y",
-            f"linux-headers-{self.NEW}",
-            "linux-headers-6.18.65+rpt-common-rpi",
-        ]
-
-    def test_failed_headers_install_names_apt_failure(self, monkeypatch):
-        monkeypatch.setattr(updater, "_apt", raiser("apt-get failed (exit 100), see the journal"))
-        with pytest.raises(UpdateError, match=re.escape(f"kernel {self.NEW} not installed: apt-")):
-            updater.upgrade_system(updater._Progress())
+    def test_kernel_that_failed_trial_stays_held_while_rest_moves(self):
+        updater.write_state({"version": 1, "kernel_failed": self.NEW})
+        updater.upgrade_system(updater._Progress())
+        assert self.verbs() == ["full-upgrade"]
+        assert "--ignore-hold" not in self.apt[0]
+        assert self.staged == []
 
     def test_removing_app_or_driver_refuses_before_apt(self):
         self.simulated += "Remv ar0822-rpi-dkms [0.2.0-1]\n"
@@ -767,10 +792,10 @@ class TestSystemUpgrade:
             updater.upgrade_system(updater._Progress())
         assert self.apt == []
 
-    def test_upgrade_without_new_kernel_builds_nothing_first(self):
-        self.simulated = "Inst network-manager [1.52.1-1+rpt4] (1.52.1-1+rpt5 stable [arm64])\n"
+    def test_upgrade_without_new_kernel_stages_nothing(self):
+        self.simulated = self.UPGRADE_ONLY
         updater.upgrade_system(updater._Progress())
-        assert self.verbs() == ["full-upgrade"]
+        assert (self.staged, self.verbs()) == ([], ["full-upgrade"])
 
     def test_nothing_to_upgrade_runs_no_apt(self):
         self.simulated = "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n"
@@ -781,9 +806,222 @@ class TestSystemUpgrade:
         installs = ["linux-headers-6.18.65+rpt-rpi-v8", "linux-headers-rpi-2712"]
         assert updater.new_kernel_headers(installs) == ""
 
+    def test_driver_built_for_running_kernel_alone_is_missing(self):
+        self.built[self.NEW] = []
+        assert updater.dkms_missing(self.NEW) == ["ar0822-rpi-dkms"]
+
     def test_unit_without_dkms_misses_no_driver(self, monkeypatch):
         monkeypatch.setattr(updater.shutil, "which", lambda name: None)
         assert updater.dkms_missing(self.NEW) == []
+
+
+class TestKernelTrial:
+    OLD = "6.18.60+rpt-rpi-2712"
+    KERNEL = "6.18.65+rpt-rpi-2712"
+
+    @pytest.fixture(autouse=True)
+    def boot(self, tmp_path: Path, monkeypatch) -> Path:
+        """Boot partition holding the old kernel, apt standing in for install hooks."""
+        fw = tmp_path / "firmware"
+        (fw / "overlays").mkdir(parents=True)
+        for name in ("kernel_2712.img", "initramfs_2712", "bcm2712-rpi-5-b.dtb"):
+            (fw / name).write_text("old")
+        (fw / "overlays" / "README").write_text("old")
+        (fw / "overlays" / "imx585.dtbo").write_text("driver package")
+        (fw / "config.txt").write_text("dtoverlay=imx585\n")
+        (fw / "cmdline.txt").write_text(f"root=PARTUUID=abc {updater.WRITABLE}\n")
+        monkeypatch.setattr(updater, "FW_DIR", fw)
+        monkeypatch.setattr(updater, "CMDLINE", fw / "cmdline.txt")
+        monkeypatch.setattr(updater, "TRIAL_DIR", fw / "trial")
+        monkeypatch.setattr(updater, "TRYBOOT", fw / "tryboot.txt")
+        monkeypatch.setattr(updater, "_boot_rw", lambda: None)
+        monkeypatch.setattr(updater, "OVERLAY_CONF", tmp_path / "absent")
+        monkeypatch.setattr(updater, "FBSPLASH", tmp_path / "absent")
+        monkeypatch.setenv("CAMLAB_UPDATE_FILE", str(tmp_path / "update.json"))
+        self.boot_id = tmp_path / "boot_id"
+        self.boot_id.write_text("staging\n")
+        monkeypatch.setattr(updater, "BOOT_ID", self.boot_id)
+        self.flag = tmp_path / "tryboot"
+        monkeypatch.setattr(updater, "TRYBOOT_FLAG", self.flag)
+        monkeypatch.setattr(updater, "TRIAL_WAIT", 0)
+        self.wrappers: list[list[str]] = []
+        self.installed: list[list[str]] = []
+        monkeypatch.setattr(updater, "_apt", self.hooks)
+        self.missing: list[str] = []
+        monkeypatch.setattr(updater, "dkms_missing", lambda kernel: self.missing)
+        self.purged: list[list[str]] = []
+        monkeypatch.setattr(updater, "_run_logged", self.purged.append)
+        monkeypatch.setattr(updater, "configure_pending", lambda progress=None, wrapper=(): None)
+        monkeypatch.setattr(
+            updater, "_dpkg_states", lambda: [("installed", f"linux-image-{self.KERNEL}")]
+        )
+        monkeypatch.setattr(updater, "_free_display", lambda: None)
+        monkeypatch.setattr(updater, "survey", lambda reg=None: {"version": 1, "components": []})
+        self.ran = 0
+        monkeypatch.setattr(updater, "run", self.run)
+        self.release = self.OLD
+        monkeypatch.setattr(updater.os, "uname", lambda: SimpleNamespace(release=self.release))
+        return fw
+
+    def hooks(self, args, progress, wrapper=()) -> None:
+        self.installed.append(list(args))
+        self.wrappers.append(list(wrapper))
+        trial = updater.TRIAL_DIR
+        for name in ("kernel_2712.img", "initramfs_2712", "bcm2712-rpi-5-b.dtb"):
+            (trial / name).write_text("new")
+        (trial / "overlays" / "imx662.dtbo").write_text("new")
+
+    def run(self) -> str:
+        self.ran += 1
+        return ""
+
+    def next_boot(self, tryboot: bool) -> None:
+        self.boot_id.write_text("next\n")
+        self.flag.write_bytes((1 if tryboot else 0).to_bytes(4, "big"))
+        self.release = self.KERNEL if tryboot else self.OLD
+
+    def boot_files(self, boot: Path) -> dict[str, bytes]:
+        return {
+            str(p.relative_to(boot)): p.read_bytes()
+            for p in boot.rglob("*")
+            if p.is_file() and "trial" not in p.parts and p.name != "tryboot.txt"
+        }
+
+    def test_staged_kernel_boots_through_tryboot_only(self, boot: Path):
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        assert (boot / "trial" / "kernel_2712.img").read_text() == "new"
+        assert (boot / "trial" / "overlays" / "imx585.dtbo").is_file()
+        assert (boot / "trial" / "overlays" / "imx662.dtbo").is_file()
+        assert (boot / "trial" / "cmdline.txt").read_text().split()[-2:] == [
+            updater.WRITABLE,
+            "panic=10",
+        ]
+        tryboot = (boot / "tryboot.txt").read_text()
+        assert "os_prefix=trial/" in tryboot
+        assert "kernel_watchdog_timeout=" in tryboot
+
+    def test_boot_files_in_use_stay_untouched(self, boot: Path):
+        before = self.boot_files(boot)
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        assert self.boot_files(boot) == before
+
+    def test_image_and_headers_install_with_trial_bound_over_boot_files(self, boot: Path):
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        assert self.installed[0][-2:] == [
+            f"linux-image-{self.KERNEL}",
+            f"linux-headers-{self.KERNEL}",
+        ]
+        wrapper = self.wrappers[0]
+        assert wrapper[:2] == ["unshare", "--mount"]
+        assert wrapper[-2:] == [str(boot / "trial"), str(boot)]
+
+    def test_failed_install_drops_staged_kernel(self, boot: Path, monkeypatch):
+        def broken(args, progress, wrapper=()):
+            self.hooks(args, progress, wrapper)
+            raise UpdateError("apt-get failed (exit 100), see the journal")
+
+        monkeypatch.setattr(updater, "_apt", broken)
+        with pytest.raises(UpdateError, match=f"kernel {re.escape(self.KERNEL)} not installed"):
+            updater.stage_kernel(self.KERNEL, updater._Progress())
+        assert not (boot / "trial").exists()
+        assert not (boot / "tryboot.txt").exists()
+        assert self.purged == [["apt-get", "purge", "-y", f"linux-image-{self.KERNEL}"]]
+        assert updater.read_trial() == {}
+
+    def test_driver_that_does_not_build_drops_kernel(self, boot: Path):
+        self.missing = ["ar0822-rpi-dkms"]
+        with pytest.raises(UpdateError, match="ar0822-rpi-dkms did not build"):
+            updater.stage_kernel(self.KERNEL, updater._Progress())
+        assert not (boot / "tryboot.txt").exists()
+        assert self.purged == [["apt-get", "purge", "-y", f"linux-image-{self.KERNEL}"]]
+
+    def test_reboot_tries_kernel_from_staging_boot_only(self):
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        assert updater.reboot_command()[-1] == "--reboot-argument=0 tryboot"
+        self.next_boot(tryboot=False)
+        assert updater.reboot_command() == ["systemctl", "reboot", "--no-wall"]
+
+    def test_staging_boot_leaves_trial_alone(self):
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        assert updater.trial() == ""
+        assert updater.read_trial()["kernel"] == self.KERNEL
+
+    def test_kernel_is_kept_once_app_started_on_it(self, boot: Path):
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        self.next_boot(tryboot=True)
+        updater.mark_started()
+        assert updater.trial() == ""
+        assert (boot / "kernel_2712.img").read_text() == "new"
+        assert not (boot / "trial").exists()
+        assert not (boot / "tryboot.txt").exists()
+        assert updater.read_trial() == {}
+        assert (updater.read_plan()["ids"], self.ran) == ([updater.SYSTEM], 1)
+
+    def test_app_that_never_started_leaves_drop_to_old_kernel(self, boot: Path):
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        self.next_boot(tryboot=True)
+        assert "did not start" in updater.trial()
+        assert updater.read_trial()["kernel"] == self.KERNEL
+        assert self.purged == []
+
+    def test_old_kernel_boot_drops_trial_kernel_and_remembers_it(self, boot: Path):
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        self.next_boot(tryboot=False)
+        error = updater.trial()
+        assert error == f"kernel {self.KERNEL} did not pass its trial boot, kept {self.OLD}"
+        assert (boot / "kernel_2712.img").read_text() == "old"
+        assert not (boot / "trial").exists()
+        assert self.purged == [["apt-get", "purge", "-y", f"linux-image-{self.KERNEL}"]]
+        state = updater.read_state()
+        assert (state["kernel_failed"], state["last_run"]["error"]) == (self.KERNEL, error)
+        assert updater.read_trial() == {}
+
+    def test_tryboot_on_wrong_kernel_drops_trial_kernel(self, boot: Path):
+        """Firmware falls back to boot files in use when trial/ lacks one."""
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        self.next_boot(tryboot=True)
+        self.release = self.OLD
+        updater.mark_started()
+        assert "did not pass its trial boot" in updater.trial()
+        assert (boot / "kernel_2712.img").read_text() == "old"
+        assert updater.read_state()["kernel_failed"] == self.KERNEL
+
+    def test_failed_purge_still_ends_trial(self, monkeypatch):
+        """A retry would loop through reboots."""
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        self.next_boot(tryboot=False)
+        monkeypatch.setattr(updater, "_run_logged", raiser("apt-get failed (exit 100)"))
+        assert "purge failed" in updater.trial()
+        assert updater.read_trial() == {}
+
+    def test_half_installed_kernel_finishes_into_trial_before_purge(self, boot: Path, monkeypatch):
+        order: list[list[str]] = []
+        monkeypatch.setattr(
+            updater,
+            "configure_pending",
+            lambda progress=None, wrapper=(): order.append(list(wrapper[-2:])),
+        )
+        monkeypatch.setattr(updater, "_run_logged", lambda cmd: order.append(cmd[:2]))
+        updater.drop_kernel(self.KERNEL)
+        assert order == [[str(boot / "trial"), str(boot)], ["apt-get", "purge"]]
+        assert not (boot / "trial").exists()
+
+    def test_record_without_kernel_purges_nothing(self, monkeypatch):
+        """Empty release matches every package."""
+        monkeypatch.setattr(
+            updater, "_dpkg_states", lambda: [("installed", "camlab-rpi"), ("installed", "dkms")]
+        )
+        updater.drop_kernel("")
+        assert self.purged == []
+
+    def test_promotion_cut_short_finishes_on_any_boot(self, boot: Path):
+        """Boot files may already be half new."""
+        updater.stage_kernel(self.KERNEL, updater._Progress())
+        updater.write_state({**updater.read_trial(), "promoting": True}, updater.trial_file())
+        self.next_boot(tryboot=False)
+        assert updater.trial() == ""
+        assert (boot / "kernel_2712.img").read_text() == "new"
+        assert self.purged == []
 
 
 class TestRepair:
@@ -882,11 +1120,11 @@ class TestSplashProgress:
         updater._report_apt("pmstatus:ar0822-rpi-dkms:40:Setting up\n", progress)
         assert self.paints[-1] == (0.55, "Rebuilding camera drivers")
 
-    def test_kernel_headers_configure_names_rebuild(self):
-        """DKMS builds every driver while new kernel headers set up."""
+    def test_kernel_configure_names_rebuild(self):
+        """DKMS builds every driver while new kernel sets up."""
         progress = updater._Progress()
         progress.phase(0.0, 1.0, "start")
-        updater._report_apt("pmstatus:linux-headers-6.18.65+rpt-rpi-2712:40:Setting up\n", progress)
+        updater._report_apt("pmstatus:linux-image-6.18.65+rpt-rpi-2712:40:Setting up\n", progress)
         assert self.paints[-1] == (0.55, "Rebuilding camera drivers")
 
     def test_line_without_percentage_is_ignored(self):

@@ -30,7 +30,7 @@ Network toggle (GUI Settings or `camlabctl net`) persists across reboots. Turnin
 
 ## Upgrades
 
-`boot.sh` masks apt timers, so packages move only through the About card or `apt full-upgrade`. Kernel stays on `apt-mark hold`. System update moves it once every DKMS driver builds for the new kernel, `kernel.sh --unhold` lifts the hold by hand.
+`boot.sh` masks apt timers, so packages move only through the About card or `apt full-upgrade`. Kernel stays on `apt-mark hold`. System update moves it once every DKMS driver builds for the new kernel and camlab starts on it in a tryboot trial, `kernel.sh --unhold` lifts the hold by hand.
 
 ## Running the app
 

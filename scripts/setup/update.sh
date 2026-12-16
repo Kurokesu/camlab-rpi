@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 UAB Kurokesu
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Update path: privilege shim (camlab-update), update boot unit and driver apt marks.
+# Update path: privilege shim (camlab-update), boot units and driver apt marks.
 # Safe to re-run. Requires sudo.
 #
 # Usage: sudo scripts/setup/update.sh
@@ -27,7 +27,7 @@ REPO_DIR="$(resolve_repo_dir)"
 
 header "Configuring the update path"
 
-UNIT="camlab-update.service"
+UNITS=(camlab-update.service camlab-trial.service)
 
 # Rendered aside, so an update boot re-running this cannot truncate its own shim
 log "Installing /usr/local/bin/camlab-update"
@@ -37,11 +37,13 @@ sed -e "s|CAMLAB_APP_DIR|$CAMLAB_APP_DIR|g" \
 install -m 0755 "$tmp_shim" /usr/local/bin/camlab-update
 rm -f "$tmp_shim"
 
-log "Installing /etc/systemd/system/$UNIT"
-install -m 0644 "$REPO_DIR/deploy/$UNIT" "/etc/systemd/system/$UNIT"
+for unit in "${UNITS[@]}"; do
+    log "Installing /etc/systemd/system/$unit"
+    install -m 0644 "$REPO_DIR/deploy/$unit" "/etc/systemd/system/$unit"
+done
 systemctl daemon-reload
-systemctl enable "$UNIT" >/dev/null
-log "enabled $UNIT (inert until camlab-update apply arms a plan)"
+systemctl enable "${UNITS[@]}" >/dev/null
+log "enabled ${UNITS[*]} (inert until camlab-update apply arms a plan)"
 
 # Here because every update boot runs this script, old updaters included
 mapfile -t HELD < <(dpkg-query -Wf '${Depends}' camlab-rpi 2>/dev/null \

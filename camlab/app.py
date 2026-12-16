@@ -10,7 +10,7 @@ import os
 import signal
 import sys
 
-from . import dmesg
+from . import dmesg, updater
 from .camera import CameraEngine
 from .config_manager import ConfigManager
 from .display import Backlight, CursorPolicy, DisplayManager, apply_output_layout
@@ -129,6 +129,8 @@ def main(argv: list[str] | None = None) -> int:
     win.showFullScreen()
     DisplayClaim(app, win.claim_display)
     display_manager.start()
+    # Kernel trial waits for this
+    QtCore.QTimer.singleShot(0, updater.mark_started)
 
     # Sent by ExecStop. Handler lands between bytecodes, so event loop does the write
     signal.signal(signal.SIGUSR1, lambda *_: QtCore.QTimer.singleShot(0, win.flush_settings))

@@ -10,26 +10,14 @@ name from its caller:
     driver:<name>   driver_package from data/sensors.yaml
     system          apt full-upgrade, kernel included
 
-Camera stack rides an app update through deb's Depends, pinned by
-apt-packages. About card lists a row per fork (stack_versions()).
-
-Only a camlab-rpi that came from the archive gets updates, so hand-unpacked
-copies and forks get none (update_path()).
-
-Surveying is unprivileged. Installing needs root via the sudo shim
-(deploy/camlab-sudoers):
-
-    sudo /usr/local/bin/camlab-update check
-    sudo /usr/local/bin/camlab-update apply driver:ar0234
-
-apply writes a plan and flips the next boot writable, where
-camlab-update.service installs, reapplies setup wiring, relocks and reboots.
-Plan and record live on /var/lib/camlab, which survives the read-only root.
+Installing runs on a boot of its own with root writable.
+New kernel is kept only once camlab starts on it.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -57,6 +45,13 @@ UPDATE_BIN = os.environ.get("CAMLAB_UPDATE_BIN", "/usr/local/bin/camlab-update")
 
 FW_DIR = Path(os.environ.get("CAMLAB_FW_DIR", "/boot/firmware"))
 CMDLINE = FW_DIR / "cmdline.txt"
+# Boot files for one tryboot boot
+TRIAL_DIR = FW_DIR / "trial"
+TRYBOOT = FW_DIR / "tryboot.txt"
+TRYBOOT_FLAG = Path("/proc/device-tree/chosen/bootloader/tryboot")
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+# Seconds a trial boot gives the app to start
+TRIAL_WAIT = 120
 OVERLAY_CONF = Path(os.environ.get("CAMLAB_OVERLAY_CONF", "/etc/overlayroot.local.conf"))
 # Present boots writable, absent boots read-only. Same token camlabctl rw uses
 WRITABLE = "overlayroot=disabled"
@@ -364,12 +359,21 @@ def unlock_next_boot() -> None:
 
 def relock() -> None:
     """Drop the writable token. Every exit path out of an update boot calls this."""
-    if OVERLAY_CONF.is_file():
+    # Staged kernel still needs root writable
+    if OVERLAY_CONF.is_file() and not trial_file().is_file():
         _cmdline_set(WRITABLE, False)
 
 
 def plan_file() -> Path:
     return default_state_file().parent / "plan.json"
+
+
+def trial_file() -> Path:
+    return default_state_file().parent / "trial.json"
+
+
+def started_file() -> Path:
+    return default_state_file().parent / "started"
 
 
 def _read_versioned_json(path: Path) -> dict:
@@ -386,6 +390,10 @@ def _read_versioned_json(path: Path) -> dict:
 
 def read_plan() -> dict:
     return _read_versioned_json(plan_file())
+
+
+def read_trial() -> dict:
+    return _read_versioned_json(trial_file())
 
 
 def arm(ids: Sequence[str]) -> list[Component]:
@@ -514,11 +522,11 @@ def broken_packages() -> list[str]:
     return [package for status, package in _dpkg_states() if status in BROKEN_STATES]
 
 
-def configure_pending(progress: _Progress | None = None) -> None:
+def configure_pending(progress: _Progress | None = None, wrapper: Sequence[str] = ()) -> None:
     """Finish what dpkg started. Offline, so it heals a unit this boot cannot update."""
     if progress and broken_packages():
         progress.step(0.0, "Finishing last update")
-    subprocess.run(["dpkg", "--configure", "-a"], check=False)
+    subprocess.run([*wrapper, "dpkg", "--configure", "-a"], check=False)
 
 
 def repair(progress: _Progress | None = None) -> list[str]:
@@ -543,19 +551,19 @@ def _report_apt(line: str, progress: _Progress) -> None:
     if kind == "dlstatus":
         progress.step(done * 0.25, "Downloading updates")
     elif kind == "pmstatus":
-        # Kernel headers set up is where DKMS builds every driver for that kernel
-        driver = package.endswith("-dkms") or package.startswith("linux-headers-")
+        # Kernel set up is where DKMS builds every driver for that kernel
+        driver = package.endswith("-dkms") or package.startswith(("linux-headers-", "linux-image-"))
         progress.step(
             0.25 + done * 0.75,
             "Rebuilding camera drivers" if driver else "Installing updates",
         )
 
 
-def _apt(args: Sequence[str], progress: _Progress) -> None:
+def _apt(args: Sequence[str], progress: _Progress, wrapper: Sequence[str] = ()) -> None:
     """apt on a status pipe, so the splash follows the real work instead of jumping."""
     read_fd, write_fd = os.pipe()
     proc = subprocess.Popen(
-        ["apt-get", "-o", f"APT::Status-Fd={write_fd}", *args],
+        [*wrapper, "apt-get", "-o", f"APT::Status-Fd={write_fd}", *args],
         env={**os.environ, **_UNATTENDED},
         pass_fds=(write_fd,),
     )
@@ -602,36 +610,115 @@ def dkms_missing(kernel: str) -> list[str]:
     return sorted(built(os.uname().release) - built(kernel))
 
 
-def prebuild_drivers(headers: str, progress: _Progress) -> None:
-    """Install a new kernel's headers alone, which builds every DKMS driver for it.
-
-    A driver that does not build takes the headers back out, so the image never goes in.
-    """
-    kernel = headers.removeprefix("linux-headers-")
+def _boot_id() -> str:
     try:
-        _apt(["install", "-y", "--no-install-recommends", headers], progress)
-        missing = dkms_missing(kernel)
-        error = f"{', '.join(missing)} did not build" if missing else ""
-    except UpdateError as exc:
-        error = str(exc)
-    if not error:
-        return
+        return BOOT_ID.read_text().strip()
+    except OSError:
+        return ""
+
+
+def _tryboot() -> bool:
+    """This boot runs kernel from trial/."""
+    try:
+        return int.from_bytes(TRYBOOT_FLAG.read_bytes(), "big") == 1
+    except OSError:
+        return False
+
+
+def mark_started() -> None:
+    """Record that the app came up on this boot."""
+    with contextlib.suppress(OSError):
+        started_file().write_text(_boot_id())
+
+
+def _app_started() -> bool:
+    deadline = time.monotonic() + TRIAL_WAIT
+    while True:
+        try:
+            if started_file().read_text().strip() == _boot_id():
+                return True
+        except OSError:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(2)
+
+
+def _copy_boot_files(src: Path, dst: Path) -> None:
+    """Copy boot files that belong to a kernel."""
+    copies = []
+    for pattern in ("kernel*.img", "initramfs*", "*.dtb", "overlays/*"):
+        for path in src.glob(pattern):
+            target = dst / path.relative_to(src)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".camlab-tmp")
+            shutil.copyfile(path, tmp)
+            copies.append((tmp, target))
+    os.sync()
+    # Renamed together, boot files have to match each other
+    for tmp, target in copies:
+        os.replace(tmp, target)
+    os.sync()
+
+
+def _in_trial() -> list[str]:
+    """Argv prefix binding trial/ over the boot files, so install hooks write there."""
+    return [
+        "unshare",
+        "--mount",
+        "sh",
+        "-c",
+        'mount --bind "$1" "$2" && shift 2 && exec "$@"',
+        "sh",
+        str(TRIAL_DIR),
+        str(FW_DIR),
+    ]
+
+
+def drop_kernel(kernel: str) -> None:
+    """Remove a staged kernel and every package of its release."""
+    _boot_rw()
+    TRIAL_DIR.mkdir(exist_ok=True)
+    # Half-installed kernel otherwise finishes into the boot files in use
+    configure_pending(wrapper=_in_trial())
+    TRYBOOT.unlink(missing_ok=True)
+    shutil.rmtree(TRIAL_DIR, ignore_errors=True)
     release = kernel.rpartition("-rpi-")[0]
-    leftovers = [p for s, p in _dpkg_states() if s != "not-installed" and release in p]
-    if leftovers:
-        _run_logged(["apt-get", "purge", "-y", *leftovers])
-    raise UpdateError(f"kernel {kernel} not installed: {error}")
+    # Empty release matches every package
+    if release:
+        leftovers = [p for s, p in _dpkg_states() if s != "not-installed" and release in p]
+        if leftovers:
+            _run_logged(["apt-get", "purge", "-y", *leftovers])
+    trial_file().unlink(missing_ok=True)
+
+
+def stage_kernel(kernel: str, progress: _Progress) -> None:
+    """Install kernel into trial/, bootable through tryboot alone."""
+    _write_json(
+        trial_file(), {"version": _STATE_VERSION, "kernel": kernel, "staged_boot": _boot_id()}
+    )
+    packages = [f"linux-image-{kernel}", f"linux-headers-{kernel}"]
+    try:
+        _boot_rw()
+        shutil.rmtree(TRIAL_DIR, ignore_errors=True)
+        _copy_boot_files(FW_DIR, TRIAL_DIR)
+        _apt(["install", "-y", "--no-install-recommends", *packages], progress, _in_trial())
+        missing = dkms_missing(kernel)
+        if missing:
+            raise UpdateError(f"{', '.join(missing)} did not build")
+        # Nobody watches a trial boot, a hang or panic has to reset
+        (TRIAL_DIR / "cmdline.txt").write_text(f"{CMDLINE.read_text().strip()} panic=10\n")
+        TRYBOOT.write_text(
+            f"include config.txt\n[all]\nos_prefix={TRIAL_DIR.name}/\nkernel_watchdog_timeout=15\n"
+        )
+        os.sync()
+    except Exception as exc:
+        drop_kernel(kernel)
+        raise UpdateError(f"kernel {kernel} not installed: {exc}") from exc
 
 
 def upgrade_system(progress: _Progress) -> None:
-    """apt full-upgrade with the kernel hold lifted for this run only.
-
-    apt sets up a new kernel image ahead of its headers, so the image would take over
-    boot before DKMS built a single driver for it. Headers go in first instead.
-    """
-    kernel_sh = str(SETUP_DIR / "kernel.sh")
-    # Running the kernel the last system update brought, so the one it replaced goes
-    _run_logged([kernel_sh])
+    """apt full-upgrade, or stage a new kernel for trial ahead of it."""
     installs, removals = simulate_upgrade()
     keep = {p for c in components() for p in c.packages}
     doomed = sorted(keep.intersection(removals))
@@ -640,13 +727,75 @@ def upgrade_system(progress: _Progress) -> None:
     if not installs:
         print("system up to date")
         return
-    headers = new_kernel_headers(installs)
-    if headers:
-        progress.phase(0.10, 0.40, "Rebuilding camera drivers")
-        prebuild_drivers(headers, progress)
-    progress.phase(0.40 if headers else 0.10, 0.70, "Downloading updates")
-    _apt(["full-upgrade", "-y", *_HOLD_LIFTED, *_KEEP_CONFIG], progress)
-    _run_logged([kernel_sh])
+    kernel = new_kernel_headers(installs).removeprefix("linux-headers-")
+    if kernel and kernel != read_state().get("kernel_failed"):
+        progress.phase(0.10, 0.70, "Installing kernel")
+        stage_kernel(kernel, progress)
+        return
+    if kernel:
+        print(f"kernel {kernel} did not pass its trial boot, kept on hold")
+    progress.phase(0.10, 0.70, "Downloading updates")
+    _apt(["full-upgrade", "-y", *(() if kernel else _HOLD_LIFTED), *_KEEP_CONFIG], progress)
+    # Metapackages pin old kernel until full-upgrade moves them
+    _run_logged([str(SETUP_DIR / "kernel.sh")])
+
+
+def _free_display() -> None:
+    subprocess.run(["systemctl", "stop", "camlab.service"], check=False)
+
+
+def _promote() -> None:
+    """Make trial files the boot files."""
+    _boot_rw()
+    if TRIAL_DIR.is_dir():
+        _copy_boot_files(TRIAL_DIR, FW_DIR)
+    TRYBOOT.unlink(missing_ok=True)
+    shutil.rmtree(TRIAL_DIR, ignore_errors=True)
+    os.sync()
+
+
+def trial() -> str:
+    """Keep or drop a staged kernel. Returns the failure."""
+    staged = read_trial()
+    if not staged or staged.get("staged_boot") == _boot_id():
+        return ""
+    kernel = str(staged.get("kernel", ""))
+    if not staged.get("promoting"):
+        if not _tryboot() or os.uname().release != kernel:
+            return _reject(kernel)
+        if not _app_started():
+            # Old kernel drops it on next boot
+            return f"camlab did not start on kernel {kernel}"
+        _write_json(trial_file(), {**staged, "promoting": True})
+    _free_display()
+    try:
+        _promote()
+    except Exception as exc:  # noqa: BLE001 a retry would loop
+        trial_file().unlink(missing_ok=True)
+        error = f"kernel {kernel} promotion failed: {exc}"
+        _record_run([SYSTEM], error)
+        return error
+    # Plan survives a power cut
+    _write_json(
+        plan_file(),
+        {"version": _STATE_VERSION, "ids": [SYSTEM], "attempts": 0, "armed": _now()},
+    )
+    trial_file().unlink()
+    return run()
+
+
+def _reject(kernel: str) -> str:
+    _free_display()
+    _Progress().phase(0.0, 1.0, "Removing kernel")
+    error = f"kernel {kernel} did not pass its trial boot, kept {os.uname().release}"
+    try:
+        drop_kernel(kernel)
+    except Exception as exc:  # noqa: BLE001 a retry would loop
+        trial_file().unlink(missing_ok=True)
+        error = f"{error}, purge failed: {exc}"
+    relock()
+    _record_run([SYSTEM], error, kernel_failed=kernel)
+    return error
 
 
 def installed_version(package: str) -> str:
@@ -684,6 +833,10 @@ def run() -> str:
         try:
             progress.phase(0.0, 0.10, "Checking for updates")
             _require_writable_root()
+            cut = read_trial()
+            if cut:
+                # Left by a power cut mid-staging
+                drop_kernel(str(cut.get("kernel", "")))
             configure_pending(progress)
             _refresh_with_retry(progress, full=SYSTEM in ids)
             repair(progress)
@@ -706,17 +859,23 @@ def run() -> str:
         relock()
     except Exception as exc:  # noqa: BLE001 ExecStopPost retries it, but say so in the record
         error = error or f"relock failed: {exc}"
-    _record_run(ids, error)
+    # Trial boot records the outcome
+    if not trial_file().is_file():
+        _record_run(ids, error)
     progress.finish("Rebooting")
     return error
 
 
-def _record_run(ids: Sequence[str], error: str) -> None:
+def _record_run(ids: Sequence[str], error: str, kernel_failed: str = "") -> None:
     """Leave the outcome where the GUI finds it after the reboot."""
     try:
-        state = survey()
+        survey_state = survey()
     except Exception:  # noqa: BLE001 a failed run is exactly when the survey cannot run
-        state = {"version": _STATE_VERSION, "blocked": "", "components": []}
+        survey_state = {"version": _STATE_VERSION, "blocked": "", "components": []}
+    # Merged to keep kernel_failed
+    state = {**read_state(), **survey_state}
+    if kernel_failed:
+        state["kernel_failed"] = kernel_failed
     state["checked"] = _now()
     state["last_run"] = {"finished": _now(), "components": list(ids), "error": error}
     write_state(state)
@@ -852,6 +1011,14 @@ def apply_command(*ids: str) -> list[str]:
     return ["sudo", UPDATE_BIN, "apply", *ids]
 
 
+def reboot_command() -> list[str]:
+    """Reboot argv, tryboot when this boot staged a kernel."""
+    cmd = ["systemctl", "reboot", "--no-wall"]
+    if TRYBOOT.is_file() and read_trial().get("staged_boot") == _boot_id():
+        cmd.append("--reboot-argument=0 tryboot")
+    return cmd
+
+
 def request_apply(*ids: str) -> None:
     """Arm through the shim and let it reboot. Raises UpdateError with apt's reason."""
     _run(apply_command(*ids))
@@ -910,7 +1077,9 @@ def _main(argv: list[str] | None = None) -> int:
     p_apply.add_argument("component", nargs="*", help="component ids, default everything pending")
     p_apply.add_argument("--no-reboot", action="store_true", help="arm only, reboot by hand")
     sub.add_parser("run", help="install the armed plan, for the update boot only (root)")
+    sub.add_parser("trial", help="keep or drop a staged kernel, for the boot after (root)")
     sub.add_parser("relock", help="drop the writable boot token (root)")
+    sub.add_parser("reboot", help="reboot, into a kernel this boot staged (root)")
     # Update units before 1.3 call it ahead of their reboot, and a failing ExecStopPost skips it
     sub.add_parser("savelog")
     args = ap.parse_args(argv)
@@ -951,10 +1120,10 @@ def _main(argv: list[str] | None = None) -> int:
             return 0
         subprocess.run(["systemctl", "reboot", "--no-wall"], check=False)
         return 0
-    if args.cmd == "run":
+    if args.cmd in ("run", "trial"):
         if not _require_root(args.cmd):
             return 2
-        error = run()
+        error = run() if args.cmd == "run" else trial()
         if error:
             print(f"error: {error}", file=sys.stderr)
             return 2
@@ -963,6 +1132,11 @@ def _main(argv: list[str] | None = None) -> int:
         if not _require_root(args.cmd):
             return 2
         relock()
+        return 0
+    if args.cmd == "reboot":
+        if not _require_root(args.cmd):
+            return 2
+        subprocess.run(reboot_command(), check=False)
         return 0
     if args.cmd == "savelog":
         return 0

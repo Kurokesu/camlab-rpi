@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 UAB Kurokesu
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Installed by update.sh. Runs only while a kernel is staged
+
+[Unit]
+Description=camlab kernel trial
+ConditionPathExists=/var/lib/camlab/trial.json
+RequiresMountsFor=/var/lib/camlab /boot/firmware
+After=camlab.service network.target
+
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/bin/systemctl stop fstrim.timer fstrim.service
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/local/bin/camlab-update trial
+ExecStopPost=/usr/local/bin/camlab-update relock
+ExecStopPost=/usr/local/bin/camlab-update reboot
+# Trial boot runs the rest of the system update
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=multi-user.target
