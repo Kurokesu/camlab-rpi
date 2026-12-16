@@ -312,8 +312,12 @@ def test_sensor_card_footer_fits_compact_panel(win):
     assert card.sizeHint().width() <= avail
 
 
-def test_sensor_list_scrolls_on_compact_panel_and_keeps_selection_in_view(win, cm):
+def test_sensor_list_scrolls_on_compact_panel_and_keeps_selection_in_view(
+    build_win, cm, monkeypatch
+):
     """Registry outgrowing DSI scrolls sensor list, card stays within panel."""
+    monkeypatch.setenv("CAMLAB_SCREEN", "800x480")
+    win = build_win()
     win.registry = SensorRegistry([Sensor(f"SENSOR{i:02d}", f"sensor{i:02d}") for i in range(12)])
     (cm.overlays_dir / "sensor11.dtbo").touch()
     cm._rewrite_in_place("sensor11", "cam1", [])
