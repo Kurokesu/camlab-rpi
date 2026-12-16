@@ -56,21 +56,24 @@ def main(argv: list[str] | None = None) -> int:
     config = ConfigManager()
     settings = SettingsStore()
 
-    overlay = config.get_current().get("overlay") or ""
+    current = config.get_current()
+    overlay = current.get("overlay") or ""
+    sensor = registry.by_overlay(overlay)
     saved = settings.get_mode(overlay)
+    # Mono IMX585 streams black frames with HDR on
+    mono = sensor is not None and sensor.picks(current["options"])[0]
 
     # open() only enumerates modes. Stream is configured below, once display size is known
     engine = CameraEngine()
     try:
         engine.open(
             camera_num=int(os.environ.get("CAMLAB_CAMERA_NUM", "0")),
-            hdr=bool(saved and saved["hdr"]),
+            hdr=None if mono else bool(saved and saved["hdr"]),
         )
     except Exception:
         log.exception("camera open failed")
         # Kernel probe failures behind a missing camera, libcamera reports none of them
         if overlay:
-            sensor = registry.by_overlay(overlay)
             for line in dmesg.read(sensor.driver_name if sensor else overlay):
                 capture.deliver(line)
 

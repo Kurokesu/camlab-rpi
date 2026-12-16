@@ -181,7 +181,7 @@ def _sensor(monkeypatch, sensor: FakeSensor) -> None:
     monkeypatch.setattr(camera.sensor_hdr, "write", write)
 
 
-def _opened(monkeypatch, sensor: FakeSensor, hdr: bool = False) -> CameraEngine:
+def _opened(monkeypatch, sensor: FakeSensor, hdr: bool | None = False) -> CameraEngine:
     _sensor(monkeypatch, sensor)
     engine = CameraEngine()
     engine.viewfinder = FakeViewfinder()  # type: ignore[assignment]
@@ -371,6 +371,14 @@ class TestHdr:
         assert "HdrMode" not in engine.picam2.pushed[-1]
         with pytest.raises(RuntimeError, match="no HDR switch"):
             engine.set_hdr(True)
+
+    def test_open_without_hdr_leaves_switch_alone_and_offers_none(self, monkeypatch):
+        sensor = FakeSensor(on=True)
+        engine = _opened(monkeypatch, sensor, hdr=None)
+        assert sensor.on is True
+        assert engine.hdr is None
+        with pytest.raises(RuntimeError, match="no HDR switch"):
+            engine.set_hdr(False)
 
     def test_failed_toggle_restores_previous_state(self, monkeypatch):
         sensor = FakeSensor()

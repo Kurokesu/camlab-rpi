@@ -155,11 +155,12 @@ class CameraEngine:
         # Drain timer, created on first use (needs QApplication)
         self._flush_timer: QtCore.QTimer | None = None
 
-    def open(self, camera_num: int = 0, hdr: bool = False) -> None:
+    def open(self, camera_num: int = 0, hdr: bool | None = False) -> None:
         """Open camera with sensor HDR as asked and enumerate its modes.
 
         Does not configure a stream. HDR switch outlives the app and resets at
-        power-up, so open brings it to the asked state either way.
+        power-up, so open brings it to the asked state either way. None leaves
+        the switch untouched and offers no HDR.
 
         Configuration is deferred to configure_mode() so boot mode resolves
         against the persisted selection and actual display size, both needing
@@ -175,9 +176,9 @@ class CameraEngine:
             raise RuntimeError(f"no camera {camera_num}, libcamera enumerated {len(infos)}")
         self.info = dict(infos[camera_num])
         self._camera_num = camera_num
-        self._hdr_dev = sensor_hdr.subdev(str(self.info.get("Id", "")))
+        self._hdr_dev = sensor_hdr.subdev(str(self.info.get("Id", ""))) if hdr is not None else None
         self.hdr = sensor_hdr.read(self._hdr_dev) if self._hdr_dev else None
-        if self.hdr is not None and self.hdr != hdr:
+        if hdr is not None and self.hdr not in (None, hdr):
             try:
                 self._write_hdr(hdr)
             except OSError as exc:
