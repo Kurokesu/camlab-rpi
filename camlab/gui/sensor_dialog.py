@@ -65,8 +65,16 @@ class SensorList(QtWidgets.QScrollArea):
         bar = self.verticalScrollBar().sizeHint().width()
         return QtCore.QSize(width + self.BAR_GAP + bar, 0)
 
+    def sizeHint(self) -> QtCore.QSize:
+        # Base hint caps at 24 text lines, so a monitor with room would still scroll
+        return QtCore.QSize(self.minimumSizeHint().width(), self.widget().sizeHint().height())
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        # Buttons reach final places only once selector layout settles
+        QtCore.QTimer.singleShot(0, self._reveal_checked)
+
+    def _reveal_checked(self) -> None:
         btn = self._selector.checked_button()
         if btn is not None:
             self.ensureWidgetVisible(btn, 0, 0)
