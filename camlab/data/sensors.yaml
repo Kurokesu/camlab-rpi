@@ -77,6 +77,7 @@ sensors:
   - name: IMX662
     overlay: imx662
     driver_name: starvis2
+    options: [rotation=0]     # overlay defaults to 180
     lane_option: 4lane
     tagline: STARVIS 2
     notes: "2.1MP rolling shutter, 1920x1080"
@@ -85,6 +86,7 @@ sensors:
     overlay: starvis2
     model: imx832
     driver_name: starvis2
+    options: [rotation=0]     # overlay defaults to 180
     lane_option: 4lane
     tagline: STARVIS 2
     notes: "2.1MP rolling shutter, 1920x1080"
