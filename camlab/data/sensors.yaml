@@ -21,7 +21,7 @@
 #                  both color and mono and do NOT auto-detect (imx585, imx462). Its
 #                  presence adds a Color/Mono selector to the modal and the choice is
 #                  persisted in config.txt. Omit for color-only sensors and for
-#                  ar0234 (driver auto-detects).
+#                  ar0234 and imx900 (drivers auto-detect).
 #   tagline        short standout feature
 #   notes          free-form operator note
 #   info_registers (optional) curated smbus2 identity probes:
@@ -90,6 +90,13 @@ sensors:
     lane_option: 4lane
     tagline: STARVIS 2
     notes: "2.1MP rolling shutter, 1920x1080"
+
+  - name: IMX900
+    overlay: imx900
+    driver_package: imx900-rpi-dkms
+    lane_option: 4lane
+    tagline: Pregius S
+    notes: "3.2MP global shutter, 2064x1552"
 
   - name: IMX908
     overlay: imx908
