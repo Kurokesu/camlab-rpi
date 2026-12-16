@@ -172,6 +172,7 @@ flowchart TB
     configtxt -.->|next boot| overlays["Firmware loads dtoverlays<br>sensor and panel"]
     app -->|update| update[camlab-update via sudo]
     update -.->|"plan.json, reboot with overlayroot off"| updateSvc["camlab-update.service<br>apt install, relock, reboot"]
+    updateSvc -.->|"new kernel, tryboot"| trialSvc["camlab-trial.service<br>keeps kernel once camlab starts on it"]
     apt[apt.kurokesu.com] -->|.deb packages| updateSvc
     app -->|persistent settings| state["/var/lib/camlab<br>loopback ext4 image"]
 ```
